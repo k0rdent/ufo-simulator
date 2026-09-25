@@ -43,7 +43,8 @@ networkSchema:
       # 172.16.0.0 with (rail << 17) | (su << 8) | (host << 1), host even and
       # switch odd -- the same layout UFO's rail-optimised allocator computes.
       # So rail 0 host 0 is 172.16.0.0/31 with the leaf on .1, host 1 is
-      # .2/.3, and each rail occupies 172.(16 + 2*rail).0.0/25.
+      # .2/.3, and each rail occupies 172.(16 + 2*rail).0.0/15 -- a /15 because
+      # `rail << 17` gives every rail two second-octet values.
       #
       # The cidr + addressAllocator pair needs k0rdent-apis e290b5691 ("KNF-490:
       # Fixed-CIDR subnets, ethernet static routes, and rail-optimised P2P
