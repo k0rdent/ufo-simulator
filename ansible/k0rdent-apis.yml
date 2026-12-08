@@ -444,6 +444,26 @@
             namespace: "{{ k0rdent_apis_namespace }}"
           stringData:
             KIND_IDP_SECRET: unused-placeholder
+            # the temporal-ui portal client's secret must equal the chart's
+            # global.secrets.temporalUiClientSecret, so it is read from there
+            KIND_TEMPORAL_UI_CLIENT_SECRET: >-
+              {{ (lookup('ansible.builtin.file', k0rdent_apis_dir ~ '/deploy/helm/k0rdent-apis/values-secret-kind.yaml')
+                  | from_yaml).global.secrets.temporalUiClientSecret }}
+
+    # a Job is never re-run by re-applying it and its pod template cannot
+    # change, so a failed run or a changed patch would stick; provision is
+    # idempotent, so it simply runs again
+    - name: Remove the previous provision-apply job
+      kubernetes.core.k8s:
+        kubeconfig: "{{ kubeconfig_path }}"
+        state: absent
+        api_version: batch/v1
+        kind: Job
+        namespace: "{{ k0rdent_apis_namespace }}"
+        name: provision-apply
+        delete_options:
+          propagationPolicy: Background
+        wait: true
 
     - name: Apply provision-apply job manifest
       kubernetes.core.k8s:
