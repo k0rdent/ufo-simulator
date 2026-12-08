@@ -6,7 +6,6 @@ metadata:
   name: kcm
 spec:
   core:
-    capi: {}
     kcm:
       config:
         regional:
