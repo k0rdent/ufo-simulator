@@ -52,7 +52,7 @@
 # and prints the extracted access token on stdout. Non-zero on any failure.
 k0r_login() {
   local ns=${K0R_NAMESPACE:-k0rdent-apis}
-  local jar auth_ip mock_ip auth_base init body auth_url trace callback token
+  local jar auth_ip mock_ip auth_base init body auth_url trace callback token domain
 
   jar=$(mktemp -t k0r-jar.XXXXXX) || return 1
 
@@ -74,7 +74,13 @@ k0r_login() {
   init=$(curl -sS -c "$jar" -X POST "$auth_base/v1/regions/global/auth/login/initiate" \
     -H 'Content-Type: application/json' -d "$body")
 
-  auth_url=$(echo "$init" | jq -r '.authorizationUrl // empty' \
+  # initiate lists every IdP of the email's organization, its default first, and
+  # authorizationUrl is the default's. A user of another IdP of the org (dave@acme-ops.test)
+  # must sign in through that one: the callback refuses the account another IdP answers with
+  # (KCS-2331). The mock serves each IdP under its domain's first label (/acme-ops/).
+  domain=${K0R_LOGIN_EMAIL#*@}
+  auth_url=$(echo "$init" | jq -r --arg p "/${domain%.*}/authorize" \
+    '([.discovery[]? | select(.url | contains($p)) | .url] | .[0]) // .authorizationUrl // empty' \
     | sed "s|http://mock-oauth2-server\.${ns}\.svc:8080|http://$mock_ip:8080|")
   if [ -z "$auth_url" ]; then
     rm -f "$jar"
