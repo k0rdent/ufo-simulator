@@ -400,6 +400,19 @@
         label: "{{ item.kind }}/{{ item.name }}"
       when: not (k0rdent_apis_gateway_tls_enabled | bool)
 
+    # kubernetes.core.helm upgrades a release only when the chart's version or the values it
+    # passes change, and k0rdent-apis does not bump its charts' versions: without this, a new
+    # checkout's kind-extras (the mock IdP's token callbacks, mailpit, ...) never reaches the lab
+    - name: Checksum the k0rdent-kind-extras chart
+      ansible.builtin.shell: |
+        set -o pipefail
+        find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1
+      args:
+        chdir: "{{ k0rdent_apis_dir }}/deploy/helm/k0rdent-kind-extras"
+        executable: /bin/bash
+      register: k0rdent_kind_extras_checksum
+      changed_when: false
+
     - name: Deploy/upgrade k0rdent-kind-extras helm release
       kubernetes.core.helm:
         name: k0rdent-kind-extras
@@ -409,6 +422,8 @@
         values:
           global:
             namespace: "{{ k0rdent_apis_namespace }}"
+          # unused by the chart; a changed checksum makes the module upgrade
+          chartChecksum: "{{ k0rdent_kind_extras_checksum.stdout }}"
         state: present
         wait: true
         wait_timeout: "{{ k0rdent_apis_extras_helm_timeout }}"
