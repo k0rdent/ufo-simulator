@@ -595,7 +595,10 @@
             supportedTemplates:
               - name: "{{ k0rdent_apis_cluster_chart }}-{{ k0rdent_apis_cluster_chart_version | replace('.', '-') }}"
 
-    - name: Ensure AccessManagement to fan out ClusterTemplateChain into project namespaces
+    # every chain labelled app.k0rdent.ai/managed: the cluster template chain above, and the
+    # ServiceTemplateChains of the core catalog chart (MetalLB, OpenEBS, the catalog), which a
+    # project's cluster services resolve in the project's namespace (the catalog chart README)
+    - name: Ensure AccessManagement to fan out the managed template chains into project namespaces
       kubernetes.core.k8s:
         kubeconfig: "{{ kubeconfig_path }}"
         state: present
@@ -606,8 +609,15 @@
             name: kcm
           spec:
             accessRules:
-              - clusterTemplateChains:
-                  - "ctc-{{ k0rdent_apis_cluster_chart }}-{{ k0rdent_apis_cluster_chart_version | replace('.', '-') }}"
+              - resources:
+                  - kind: ClusterTemplateChain
+                    selector:
+                      matchLabels:
+                        app.k0rdent.ai/managed: "true"
+                  - kind: ServiceTemplateChain
+                    selector:
+                      matchLabels:
+                        app.k0rdent.ai/managed: "true"
                 targetNamespaces:
                   selector:
                     matchLabels:
