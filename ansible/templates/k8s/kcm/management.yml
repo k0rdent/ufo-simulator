@@ -8,6 +8,11 @@ spec:
   core:
     kcm:
       config:
+        # as kcm.yml installs them: after the install KCM takes its own values from
+        # here, so a lab installed without them gets them at the next run
+        controller:
+          enableInPlaceUpdates: true
+          enableInPlaceVersionWithDeleteFirst: true
         regional:
           telemetry:
             mode: disabled
