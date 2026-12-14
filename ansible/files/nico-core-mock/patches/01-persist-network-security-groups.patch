@@ -1,0 +1,188 @@
+diff --git a/internal/server/persist.go b/internal/server/persist.go
+index 1033be9..f40c225 100644
+--- a/internal/server/persist.go
++++ b/internal/server/persist.go
+@@ -63,6 +63,12 @@ func (f *NICoServerImpl) applySnapshot(snap *statestore.Snapshot) {
+ 		}
+ 		f.it[it.GetId()] = it
+ 	}
++	for _, nsg := range snap.NetworkSecurityGroups {
++		if nsg.GetId() == "" {
++			continue
++		}
++		f.nsg[nsg.GetId()] = nsg
++	}
+ }
+ 
+ func (f *NICoServerImpl) exportSnapshot() *statestore.Snapshot {
+@@ -77,6 +83,7 @@ func (f *NICoServerImpl) exportSnapshot() *statestore.Snapshot {
+ 		OsImages:         mapValues(f.osi),
+ 		OperatingSystems: mapValues(f.oss),
+ 		InstanceTypes:    mapValues(f.it),
++		NetworkSecurityGroups: mapValues(f.nsg),
+ 	}
+ }
+ 
+diff --git a/internal/server/persist_test.go b/internal/server/persist_test.go
+new file mode 100644
+index 0000000..8cfe7e8
+--- /dev/null
++++ b/internal/server/persist_test.go
+@@ -0,0 +1,69 @@
++package server
++
++import (
++	"context"
++	"path/filepath"
++	"testing"
++
++	cwssaws "github.com/NVIDIA/infra-controller/rest-api/workflow-schema/schema/site-agent/workflows/v1"
++
++	"github.com/jumpojoy/nico-core-mock/internal/config"
++)
++
++// A network security group a tenant created must survive a restart: NICo REST
++// soft-deletes a group the site stops reporting, and with it every instance
++// create that names the group fails.
++func TestNetworkSecurityGroupSurvivesRestart(t *testing.T) {
++	t.Parallel()
++
++	stateFile := filepath.Join(t.TempDir(), "forge-state.json")
++	id := "0efeff7e-2d09-49c2-9b0e-a6dbcb90cd61"
++
++	before := NewFromInventory(&config.Inventory{}, nil, nil)
++	before.stateFile = stateFile
++	if _, err := before.CreateNetworkSecurityGroup(context.Background(), &cwssaws.CreateNetworkSecurityGroupRequest{
++		Id:                   &id,
++		TenantOrganizationId: "test-org",
++		Metadata:             &cwssaws.Metadata{Name: "allow-all"},
++		NetworkSecurityGroupAttributes: &cwssaws.NetworkSecurityGroupAttributes{
++			StatefulEgress: true,
++		},
++	}); err != nil {
++		t.Fatalf("CreateNetworkSecurityGroup: %v", err)
++	}
++	if err := before.persistState(); err != nil {
++		t.Fatalf("persistState: %v", err)
++	}
++
++	after := NewFromInventory(&config.Inventory{}, nil, nil)
++	after.stateFile = stateFile
++	if err := after.loadPersistedState(); err != nil {
++		t.Fatalf("loadPersistedState: %v", err)
++	}
++
++	ids, err := after.FindNetworkSecurityGroupIds(context.Background(), &cwssaws.FindNetworkSecurityGroupIdsRequest{})
++	if err != nil {
++		t.Fatalf("FindNetworkSecurityGroupIds: %v", err)
++	}
++	found := false
++	for _, got := range ids.GetNetworkSecurityGroupIds() {
++		found = found || got == id
++	}
++	if !found {
++		t.Fatalf("group %s not listed after restart: %v", id, ids.GetNetworkSecurityGroupIds())
++	}
++
++	groups, err := after.FindNetworkSecurityGroupsByIds(context.Background(), &cwssaws.FindNetworkSecurityGroupsByIdsRequest{
++		NetworkSecurityGroupIds: []string{id},
++	})
++	if err != nil {
++		t.Fatalf("FindNetworkSecurityGroupsByIds: %v", err)
++	}
++	if n := len(groups.GetNetworkSecurityGroups()); n != 1 {
++		t.Fatalf("got %d groups, want 1", n)
++	}
++	got := groups.GetNetworkSecurityGroups()[0]
++	if got.GetTenantOrganizationId() != "test-org" || got.GetMetadata().GetName() != "allow-all" || !got.GetAttributes().GetStatefulEgress() {
++		t.Fatalf("restored group lost its fields: %v", got)
++	}
++}
+diff --git a/internal/statestore/store.go b/internal/statestore/store.go
+index 04168c3..8e30c0e 100644
+--- a/internal/statestore/store.go
++++ b/internal/statestore/store.go
+@@ -29,6 +29,8 @@ type Snapshot struct {
+ 	OsImages          []*cwssaws.OsImage          `json:"os_images,omitempty"`
+ 	OperatingSystems  []*cwssaws.OperatingSystem  `json:"operating_systems,omitempty"`
+ 	InstanceTypes     []*cwssaws.InstanceType     `json:"instance_types,omitempty"`
++	// tenants' security groups: NICo REST soft-deletes a group the site no longer reports
++	NetworkSecurityGroups []*cwssaws.NetworkSecurityGroup `json:"network_security_groups,omitempty"`
+ }
+ 
+ type snapshotWire struct {
+@@ -42,6 +44,7 @@ type snapshotWire struct {
+ 	OsImages          []json.RawMessage `json:"os_images,omitempty"`
+ 	OperatingSystems  []json.RawMessage `json:"operating_systems,omitempty"`
+ 	InstanceTypes     []json.RawMessage `json:"instance_types,omitempty"`
++	NetworkSecurityGroups []json.RawMessage `json:"network_security_groups,omitempty"`
+ }
+ 
+ var protoJSON = protojson.MarshalOptions{
+@@ -120,6 +123,10 @@ func snapshotToWire(snap *Snapshot) (*snapshotWire, error) {
+ 	if err != nil {
+ 		return nil, fmt.Errorf("marshal instance_types: %w", err)
+ 	}
++	networkSecurityGroups, err := marshalProtoSlice(snap.NetworkSecurityGroups)
++	if err != nil {
++		return nil, fmt.Errorf("marshal network_security_groups: %w", err)
++	}
+ 
+ 	return &snapshotWire{
+ 		Version:          snap.Version,
+@@ -132,6 +139,7 @@ func snapshotToWire(snap *Snapshot) (*snapshotWire, error) {
+ 		OsImages:           osImages,
+ 		OperatingSystems: operatingSystems,
+ 		InstanceTypes:      instanceTypes,
++		NetworkSecurityGroups: networkSecurityGroups,
+ 	}, nil
+ }
+ 
+@@ -172,6 +180,10 @@ func wireToSnapshot(wire *snapshotWire) (*Snapshot, error) {
+ 	if err != nil {
+ 		return nil, fmt.Errorf("unmarshal instance_types: %w", err)
+ 	}
++	networkSecurityGroups, err := unmarshalProtoSlice(wire.NetworkSecurityGroups, func() *cwssaws.NetworkSecurityGroup { return &cwssaws.NetworkSecurityGroup{} })
++	if err != nil {
++		return nil, fmt.Errorf("unmarshal network_security_groups: %w", err)
++	}
+ 
+ 	return &Snapshot{
+ 		Version:          wire.Version,
+@@ -184,6 +196,7 @@ func wireToSnapshot(wire *snapshotWire) (*Snapshot, error) {
+ 		OsImages:           osImages,
+ 		OperatingSystems: operatingSystems,
+ 		InstanceTypes:      instanceTypes,
++		NetworkSecurityGroups: networkSecurityGroups,
+ 	}, nil
+ }
+ 
+diff --git a/internal/statestore/store_test.go b/internal/statestore/store_test.go
+index 7de5e03..5b5afb2 100644
+--- a/internal/statestore/store_test.go
++++ b/internal/statestore/store_test.go
+@@ -18,6 +18,11 @@ func TestSaveLoadRoundTrip(t *testing.T) {
+ 			Name:   "test-vpc",
+ 			Status: &cwssaws.VpcStatus{Vni: &vni},
+ 		}},
++		NetworkSecurityGroups: []*cwssaws.NetworkSecurityGroup{{
++			Id:                   "00000000-0000-4000-8004-000000000001",
++			TenantOrganizationId: "test-org",
++			Attributes:           &cwssaws.NetworkSecurityGroupAttributes{StatefulEgress: true},
++		}},
+ 	}
+ 
+ 	if err := Save(path, snap); err != nil {
+@@ -34,6 +39,12 @@ func TestSaveLoadRoundTrip(t *testing.T) {
+ 	if loaded.Vpcs[0].GetName() != "test-vpc" {
+ 		t.Fatalf("unexpected vpc name %q", loaded.Vpcs[0].GetName())
+ 	}
++	if len(loaded.NetworkSecurityGroups) != 1 {
++		t.Fatalf("expected 1 network security group, got %d", len(loaded.NetworkSecurityGroups))
++	}
++	if nsg := loaded.NetworkSecurityGroups[0]; nsg.GetTenantOrganizationId() != "test-org" || !nsg.GetAttributes().GetStatefulEgress() {
++		t.Fatalf("unexpected network security group %v", nsg)
++	}
+ }
+ 
+ func TestLoadMissingFile(t *testing.T) {
