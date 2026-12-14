@@ -1,4 +1,66 @@
 ---
+- name: Ensure the nico-core-mock patches staging directory exists
+  ansible.builtin.file:
+    path: "{{ nico_rest_workspace }}nico-core-mock-patches"
+    state: directory
+    mode: "0755"
+
+- name: Stage nico-core-mock patches
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ nico_rest_workspace }}nico-core-mock-patches/{{ item | basename }}"
+    mode: "0644"
+  with_fileglob: "files/nico-core-mock/patches/*.patch"
+  register: nico_core_mock_staged_patches
+
+# copy + with_fileglob only adds or updates: drop a staged patch the repo no longer has
+- name: Find staged nico-core-mock patches
+  ansible.builtin.find:
+    paths: "{{ nico_rest_workspace }}nico-core-mock-patches"
+    patterns: "*.patch"
+  register: nico_core_mock_found_patches
+
+- name: Remove staged nico-core-mock patches no longer in the repo
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ nico_core_mock_found_patches.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  when:
+    - (item.path | basename) not in (
+        nico_core_mock_staged_patches.results
+        | map(attribute='item') | map('basename') | list
+      )
+
+# each patch is committed, so the checkout stays clean: the clone task refuses to update
+# a checkout with local changes, and its update resets this one to the mock's main,
+# dropping these commits and the files they added, before the next run applies them again
+- name: Apply nico-core-mock patches (skip any already applied)
+  ansible.builtin.shell:
+    cmd: |
+      set -euo pipefail
+      shopt -s nullglob
+      git_() {
+        git -c safe.directory='*' -c merge.conflictstyle=diff3 \
+          -c user.name=ufo-simulator -c user.email=ufo-simulator@localhost "$@"
+      }
+      for p in "{{ nico_rest_workspace }}nico-core-mock-patches"/*.patch; do
+        name=$(basename "$p")
+        if git_ apply --reverse --check "$p" >/dev/null 2>&1; then
+          echo "SKIP $name (already applied)"
+          continue
+        fi
+        git_ apply --index --check "$p"
+        git_ apply --index "$p"
+        git_ commit -q -m "ufo-simulator: $name"
+        echo "APPLY $name"
+      done
+    executable: /bin/bash
+    chdir: "{{ nico_core_mock_dir }}"
+  register: nico_core_mock_patch_apply
+  changed_when: "'APPLY ' in nico_core_mock_patch_apply.stdout"
+
 - name: Build nico-core-mock Docker image
   ansible.builtin.command:
     cmd: >-
