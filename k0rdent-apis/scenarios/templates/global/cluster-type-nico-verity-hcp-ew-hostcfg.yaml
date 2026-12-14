@@ -1,0 +1,51 @@
+id: nico-verity-hcp-ew-hostcfg
+displayName: NICo + Verity east-west (HCP k0s) with host agent and network operator profile
+# cluster-type-nico-verity-hcp-ew.yaml plus the one setting it lacks, and the
+# two that end up in UFO objects of their own:
+#
+#   * `host_agent` (KNF-525) is set by the pool's attachment template,
+#     network-attachment-template-nico-lab-verity-ew.yaml, which this type
+#     shares with nico-verity-hcp-ew. The workflow renders it into the pool's
+#     NetworkBundle as `spec.host_config`. A ClusterType is all-inline or
+#     all-templated, so it cannot be set on the type itself.
+#   * `k8s.networkOperatorProfile` (KNF-622), below: the create workflow turns it
+#     into a UFO NetworkOperatorConfig named like the cluster's ClusterDeployment.
+#     The NVIDIA Network Operator is what configures the east-west rails, so this
+#     is the type it belongs on.
+#
+# Verity labs only: the schema and attachment templates are created by
+# ensure_verity_prereqs.
+networkSchemaRef:
+  template: /v1/regions/local/networking/network-schema-templates/nico-verity-ew
+k8s:
+  k0sNetworkProvider: calico
+  k0sVersion: v1.36.1
+  podCidrs:
+    - 10.243.0.0/16
+  serviceCidrs:
+    - 10.95.0.0/16
+  clusterTemplateName: cluster-nico-0-0-0-main
+  clusterTemplateVersion: 0.0.0-main
+  # The API does not check that the profile exists, and UFO reports one it
+  # cannot resolve in the NetworkOperatorConfig's status without acting on it.
+  # So this name proves the plumbing (ClusterType -> NetworkOperatorConfig)
+  # without making UFO deliver the NVIDIA Network Operator into a lab VM.
+  networkOperatorProfile: e2e-network-operator-profile
+  services: []
+  controlPlane:
+    type: hcp
+    replicas: 1
+    bootstrapConfig: {}
+    opConfig: {}
+  workers:
+    defaults: {}
+nodePools:
+  - id: default
+    role: worker
+    # Must be one of the attachment template's machineTypes.
+    machineType: /v1/regions/local/infrastructure/machine-types/nico-lab
+    nodeCountMin: 1
+    nodeCountMax: 6
+    nodeCountDefault: 1
+    networkAttachmentRef:
+      template: /v1/regions/local/networking/network-schema-templates/nico-verity-ew/network-attachment-templates/nico-lab-verity-ew
