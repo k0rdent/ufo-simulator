@@ -33,6 +33,14 @@
               enabled: false
           controller:
             defaultHelmTimeout: 90m
+            # in-place updates of Cluster API, as k0rdent-enterprise ships them: a
+            # version-only change updates workers through k0smotron's extension
+            # instead of replacing their Machines (and their local volumes)
+            enableInPlaceUpdates: true
+            # k0smotron's InPlaceVersionWithDeleteFirst gate: cluster-nico needs it
+            # for standalone control planes of 3 or more replicas
+            enableInPlaceVersionWithDeleteFirst: true
+            # both also in templates/k8s/kcm/management.yml, for labs installed before
         # Once up, KCM takes this release over through its own Flux HelmRelease
         # and sets values of its own (e.g. regional.cluster-api-operator.enabled).
         # Resetting them on a re-run removes the CAPI operator, and any provider
