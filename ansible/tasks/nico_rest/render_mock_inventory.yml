@@ -19,7 +19,9 @@
             switch_base_mac,
             ew_switch_base_mac,
             topology.spines + topology.leafs,
-            topology_ew.spines + topology_ew.leafs
+            topology_ew.spines + topology_ew.leafs,
+            server_address_prefix=(pxe_base if dpu_sim.enabled | default(false) | bool else none),
+            server_address_base=(dpu_sim.server_address_base if dpu_sim.enabled | default(false) | bool else none)
           )
       }}
 

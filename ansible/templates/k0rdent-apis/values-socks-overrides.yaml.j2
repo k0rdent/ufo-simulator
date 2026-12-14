@@ -123,6 +123,11 @@ workflow:
       DEFAULT_NICO_TENANT_ID: "{{ nico_ids.tenant_id }}"
       DEFAULT_NICO_VPC_ID: "NOT-USED"
       DEFAULT_NICO_NETWORK_SECURITY_GROUP_ID: "{{ nico_ids.network_security_group_id }}"
+{% if dpu_sim.enabled | default(false) | bool %}
+      # the servers' AS toward the simulated DPU (dpu-sim.yml): a control-plane VIP
+      # and the MetalLB peers need one
+      DEFAULT_NICO_BGP_LOCAL_ASN: "{{ dpu_sim.bgp_local_asn }}"
+{% endif %}
       # The kind overlay sets a placeholder here; rendered after envSecretRef
       # below, it would win and NICo would refuse the client credentials.
       NICO_SERVICE_ACCOUNT_PASSWORD: null

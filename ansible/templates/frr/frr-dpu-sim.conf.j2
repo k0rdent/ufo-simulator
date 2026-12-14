@@ -1,0 +1,29 @@
+! Managed by Ansible (dpu-sim.yml): cmp01 as the servers' simulated DPU.
+frr version 8.1
+frr defaults traditional
+hostname {{ inventory_hostname }}
+log syslog informational
+service integrated-vtysh-config
+!
+interface {{ br_pxe_name }}
+{% for node in topology.nodes %}
+ ip address {{ pxe_base }}.{{ dpu_sim.server_address_base | int + 2 * loop.index0 - 1 }}/32
+{% endfor %}
+exit
+!
+router bgp {{ dpu_sim.asn }}
+ bgp router-id {{ br_pxe_ip }}
+ no bgp ebgp-requires-policy
+ no bgp default ipv4-unicast
+ neighbor servers peer-group
+ neighbor servers remote-as external
+ bgp listen range {{ pxe_base }}.0/{{ br_pxe_netmask }} peer-group servers
+ !
+ address-family ipv4 unicast
+  neighbor servers activate
+  maximum-paths 16
+ exit-address-family
+exit
+!
+line vty
+!

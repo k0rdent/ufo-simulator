@@ -94,6 +94,8 @@ if [[ ${NODE_TYPE} == "cmp" ]]; then
     ansible-playbook ${ANSIBLE_INTENTORY_ARG} ${UFO_SIMULATOR_ANSIBLE_DIR}/libvirt.yml --limit ${HOSTNAME}
     # Create vms to initialize PXE interface used later in kcm/ironic
     ansible-playbook ${ANSIBLE_INTENTORY_ARG} ${UFO_SIMULATOR_ANSIBLE_DIR}/create-vms.yml --limit ${HOSTNAME}
+    # simulated DPU (group_vars dpu_sim), once the servers' MACs are in libvirt; a no-op while off
+    ansible-playbook ${ANSIBLE_INTENTORY_ARG} ${UFO_SIMULATOR_ANSIBLE_DIR}/dpu-sim.yml --limit ${HOSTNAME}
     ansible-playbook ${ANSIBLE_INTENTORY_ARG} ${UFO_SIMULATOR_ANSIBLE_DIR}/create-switches.yml --limit ${HOSTNAME}
     
     ansible-playbook ${ANSIBLE_INTENTORY_ARG} ${UFO_SIMULATOR_ANSIBLE_DIR}/ipa.yml --limit ${HOSTNAME}

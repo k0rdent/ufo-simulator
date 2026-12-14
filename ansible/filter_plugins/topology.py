@@ -333,6 +333,8 @@ def nico_core_mock_machines(
     ns_switches=None,
     ew_switches=None,
     segment_id="00000000-0000-4000-9000-000000000000",
+    server_address_prefix=None,
+    server_address_base=None,
 ):
     """Build nico-core-mock ``inventory.machines`` from lab topology rules.
 
@@ -342,6 +344,9 @@ def nico_core_mock_machines(
     - MAC ``vm_base_mac`` + ``vm_index * vm_port_count + nic_index`` (link order)
     - LLDP peer from the matching topology link (switch name + port)
     - Switch chassis MAC from NS/EW switch list order (same as dnsmasq/build-switch-nics)
+    - Primary address ``server_address_prefix`` + ``.`` + (``server_address_base`` + 2 *
+      ``vm_index``) when both are given (the simulated DPU's fixed server addresses, see
+      dpu-sim.yml), otherwise ``10.10.0.`` + (10 + ``vm_index``)
 
     Calculable on gtw01 — does not query libvirt on cmp01.
     """
@@ -354,6 +359,13 @@ def nico_core_mock_machines(
         name = node["name"] if isinstance(node, dict) else node
         base_offset = vm_index * port_count
         machine_id = "00000000-0000-4000-8000-%012d" % vm_index
+        if server_address_prefix and server_address_base is not None:
+            primary_address = "%s.%d" % (
+                server_address_prefix,
+                int(server_address_base) + 2 * vm_index,
+            )
+        else:
+            primary_address = "10.10.0.%d" % (10 + vm_index)
         vm_links = _vm_links_for_server(name, all_links)
 
         nics = []
@@ -437,7 +449,7 @@ def nico_core_mock_machines(
                     {
                         "hostname": "%s.lab.local" % name,
                         "mac_address": primary_mac.lower(),
-                        "addresses": ["10.10.0.%d" % (10 + vm_index)],
+                        "addresses": [primary_address],
                         "segment_id": segment_id,
                         "primary_interface": True,
                     }

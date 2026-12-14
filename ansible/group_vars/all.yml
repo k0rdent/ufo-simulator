@@ -338,6 +338,22 @@ br_pxe_dhcp:
   netmask: 255.255.255.0
   lease_time: 1h
 
+# Simulated DPU (dpu-sim.yml). On real hardware each server's next hop is its DPU, which
+# takes the server's BGP sessions: cluster-nico's FRR advertises a standalone control
+# plane's VIP to the default gateway, and MetalLB peers each node with the address below
+# the node's, which the NICo provider derives as its gateway. With this on, cmp01, the
+# servers' gateway on br-pxe, plays that part: vm-N gets the fixed address
+# <pxe_base>.(server_address_base + 2N), cmp01 holds the one below it, FRR on cmp01
+# accepts BGP from any server on the bridge and installs what it learns, the NICo
+# mock reports the server's inventory address (nico-core-mock since its #24), and the
+# workflow worker gets the servers' own AS, bgp_local_asn (DEFAULT_NICO_BGP_LOCAL_ASN),
+# which must differ from asn.
+dpu_sim:
+  enabled: false
+  asn: 65100
+  server_address_base: 11
+  bgp_local_asn: 64513
+
 br_mgmt_name: br-mgmt
 
 br_mgmt_netmask: 24

@@ -1,0 +1,79 @@
+---
+# Simulated DPU on the CMP (group_vars dpu_sim). On real hardware each server's next hop is
+# its DPU, which takes the server's BGP sessions; here cmp01, the servers' gateway on the
+# PXE bridge, does: every server gets a fixed address, cmp01 holds the address below it,
+# and FRR accepts BGP from any server on the bridge and installs the routes it learns.
+# Run after the server VMs exist (their MACs are read from libvirt). The NICo mock side is
+# nico-rest.yml (the instance reports the server's address, from which the NICo provider
+# derives the gateway).
+- name: Simulated DPU on the CMP bridge
+  hosts: cmps
+  connection: local
+  gather_facts: false
+  become: true
+
+  vars_files:
+    - ./vars/common.yml
+    - ./vars/{{ artifacts_vars_file }}
+    - ./vars/{{ sdn_provider }}.yml
+
+  handlers:
+    - name: Restart dnsmasq
+      ansible.builtin.service:
+        name: dnsmasq
+        state: restarted
+
+    - name: Restart frr
+      ansible.builtin.service:
+        name: frr
+        state: restarted
+
+  tasks:
+    - name: Stop when the simulated DPU is off
+      ansible.builtin.meta: end_play
+      when: not (dpu_sim.enabled | default(false) | bool)
+
+    - name: Install FRR
+      ansible.builtin.apt:
+        name: frr
+        state: present
+        update_cache: false
+
+    - name: Read each server's interfaces from libvirt
+      ansible.builtin.command: virsh domiflist {{ item.name }}
+      loop: "{{ topology.nodes }}"
+      register: dpu_sim_iflist
+      changed_when: false
+
+    - name: Give each server its fixed address on the bridge
+      ansible.builtin.copy:
+        dest: /etc/dnsmasq.d/20-dpu-sim-hosts.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          # Managed by Ansible (dpu-sim.yml): each server's fixed address on {{ br_pxe_name }};
+          # cmp01 holds the address below it.
+          # The bridge's /32 addresses each carry themselves as broadcast, and without this
+          # option (28, broadcast; dnsmasq has no name for it) dnsmasq hands one of them out.
+          dhcp-option=tag:pxe,28,{{ pxe_base }}.255
+          {% for r in dpu_sim_iflist.results %}
+          dhcp-host={{ (r.stdout_lines | select('search', br_pxe_name) | first).split() | last }},{{ pxe_base }}.{{ dpu_sim.server_address_base | int + 2 * loop.index0 }},{{ r.item.name }}
+          {% endfor %}
+      notify: Restart dnsmasq
+
+    - name: Turn on bgpd
+      ansible.builtin.lineinfile:
+        path: /etc/frr/daemons
+        regexp: '^bgpd='
+        line: bgpd=yes
+      notify: Restart frr
+
+    - name: Configure FRR as the servers' BGP peer
+      ansible.builtin.template:
+        src: frr/frr-dpu-sim.conf.j2
+        dest: /etc/frr/frr.conf
+        owner: frr
+        group: frr
+        mode: "0640"
+      notify: Restart frr
