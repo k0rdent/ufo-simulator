@@ -52,6 +52,7 @@ pytest -m smoke -s
 pytest tests/test_network_templates.py -s           # seconds; creates no clusters
 pytest tests/test_security_groups_effective.py -s   # seconds; creates nothing
 pytest tests/test_hcp_cluster.py -s
+pytest tests/test_cluster_type_host_network_config.py -s   # host_agent + networkOperatorProfile
 pytest tests/test_hcp_cluster_ew.py -s              # netris labs
 pytest tests/test_instance_group_ew.py -s           # netris labs
 pytest tests/test_hcp_cluster_ew_verity.py -s       # verity labs
@@ -65,6 +66,7 @@ pytest tests/test_vpc_peering_inter_project.py -s
 pytest -m hcp -s
 pytest -m bmaas -s
 pytest -m templates -s                    # network schema / attachment templates
+pytest -m hostcfg -s                       # ClusterType host_agent + networkOperatorProfile
 
 # VPC peering — needs MOCK_MODE off and two free nico-lab servers.
 # Both tests carry `peering`; only the same-project one carries `smoke`.
@@ -162,6 +164,8 @@ Resource ids for clusters, instance groups, and security groups are
 | `test_hcp_cluster_security_groups.py` | `smoke`, `hcp` | Create cluster; VPC default SG (rules = intra-VPC mesh of the VPC's UFO Subnet CIDRs, no allow-all egress; UFO CR present) + custom SG; cluster SG; UFO CRs; NICo NSG merge + precedence; effective read at every binding stage (`objectKind=cluster`: merge order, attribution, agreement with the NICo NSG); detach and assert rules leave both the NSG and the effective block; teardown |
 | `test_instance_group.py` | `smoke`, `bmaas` | Ensure address pools + cluster types; create BMaaS instance group; wait API `active`; delete |
 | `test_instance_group_security_groups.py` | `smoke`, `bmaas` | Create IG; VPC default SG (same check as the cluster: seeded from the VPC's subnet CIDRs, KNF-564) + custom SG; IG SG; UFO CRs; NICo NSG merge + precedence; effective read at every binding stage (`objectKind=instance_group`: merge order, attribution, agreement with the NICo NSG); detach and assert rules leave both the NSG and the effective block; teardown |
+| `test_cluster_type_host_network_config.py::test_cluster_type_with_host_agent_and_network_operator_profile` | `smoke`, `hostcfg`, `templates` | **verity labs only.** Creates no cluster; seconds. Creates a per-run ClusterType from `cluster-type-nico-verity-hcp-ew-hostcfg.yaml` (Verity E/W with `k8s.networkOperatorProfile`; the pool's attachment template sets `host_agent`), reads both back through Kong (`host_agent` resolved from the template), checks it is listed, deletes it |
+| `test_cluster_type_host_network_config.py::test_hcp_cluster_hostcfg_create_ready_terminate` | `smoke`, `hostcfg`, `hcp` | **verity labs only; `MOCK_MODE` off.** HCP cluster on the shared `nico-verity-hcp-ew-hostcfg` type; asserts, in order: the NetworkOperatorConfig **is created** as soon as the ClusterDeployment exists (named like it, `spec.clusterName` equal, the type's `spec.profile`; fails fast if the cluster goes `failed` first), then once Ready every pool NetworkBundle carries `spec.host_config` covering the pool's `host_agent` and the NetworkOperatorConfig is still there, then that terminate removes both |
 | `test_network_templates.py` | `smoke`, `templates` | Creates no clusters. Each global ClusterType references its network schema / attachment templates and GET resolves them through Kong (available, content equals the YAML, pool `machineType` in the template's `machineTypes`); the lifecycle on per-run templates built from the lab's `global-default` pool and `nico-lab` MachineType (draft refused as a reference, 409 `CONFLICT_IN_USE` while referenced, deprecation keeps the existing type resolving, hides from lists, is forward only and refuses new references); create-time refusals that read lab objects (pool prefix window, unknown MachineType). CRUD and the rest are upstream's `test_network_templates_crud.py` |
 | `test_security_groups_effective.py` | `smoke` | `security-groups-effective` negatives (422 on missing/unknown `objectKind`/`objectId`, 404 on an unknown or cross-kind id) and the `vpc` arm against a materialized VPC. Creates nothing, needs no cluster — run it first to confirm Kong routes the path |
 | `test_vpc_peering_intra_project.py` | `smoke`, `peering` | Cluster + IG in one project (provisioned concurrently); peer their nico VPCs both ways; assert the UFO `VpcPeering` CRs, that one side alone programs nothing, and that the mutual pair collapses onto exactly one NICo `VPCPeering`. Then both teardown rounds (below) |
@@ -212,6 +216,58 @@ IG, since the owners are what cost a provision:
 
 The two tests are identical in flow and differ only in which project the
 instance group goes in.
+
+### Host agent and network operator profile
+
+`test_cluster_type_host_network_config.py` covers two ClusterType settings that
+end up in UFO objects of their own, on a Verity east-west type (helpers in
+`helpers/host_network_config.py`; the values live in the YAML under
+`scenarios/templates/global/`, not in Python):
+
+- `host_agent` (`enabled`, `template`) in a pool's network attachment becomes the
+  pool's NetworkBundle `spec.host_config`: the hosts provisioned from it get the
+  ufo-host-agent and a HostConfig seeded from the cluster-scoped
+  `HostConfigTemplate` named by `template` (`default-vm-v1` ships with UFO). A
+  ClusterType is all-inline or all-templated, so with the lab's templated types
+  it is set in the attachment template; `nico-verity-hcp-ew-hostcfg` reuses
+  `nico-lab-verity-ew`, which already sets it. The API and the CRD default what a
+  template leaves out (`enabled` is true), so the tests check the value *covers*
+  the template's, not that it equals it.
+- `k8s.networkOperatorProfile` makes the create workflow apply a UFO
+  `NetworkOperatorConfig` named like the cluster's ClusterDeployment (same
+  `spec.clusterName`), which terminate deletes. The workflow applies it right after
+  the ClusterDeployment and rolls it back if the cluster then fails, so the test
+  checks it is created as soon as the ClusterDeployment exists, not only after the
+  wait for `active`. The API does not check that the
+  profile exists and UFO reports an unresolved one in the config's status, so the
+  test names `e2e-network-operator-profile`: the lab has none, and no Network
+  Operator is delivered into a lab VM.
+
+Both tests skip unless `E2E_FABRIC_BACKEND` is `verity` (see below). The cluster
+test additionally needs:
+
+- **`MOCK_MODE` off** (`lab-inject.sh mock off`). Under mock the workflow applies
+  neither the NetworkBundle's `host_config` nor the NetworkOperatorConfig, so
+  those assertions fail rather than pass. The ClusterType test needs no cluster
+  and works either way.
+- **One available `nico-lab` server** (one node, unlike the two-node verity test:
+  there is no cross-node path to prove here).
+- A **single-replica HCPConfig**. The API requires a cluster on an hcp type
+  without `opConfig.hcp` to name one, and the seeded `small` / `medium` / `large`
+  run 3 replicas, which a single-node management cluster cannot place (422
+  `INSUFFICIENT_CAPACITY`, `TOO_FEW_NODES`). `ensure_hostcfg_prereqs` creates
+  `e2e-single-replica` (`global/hcp-config-single-replica.yaml`).
+- **A Control Platform open to the project's organization.** The management
+  platform admits no organization until an operator sets its
+  `allowedOrganizations` (422 `ORGANIZATION_NOT_PERMITTED`), and its single
+  LoadBalancer address lets only one HCP cluster exist at a time (422
+  `INSUFFICIENT_CAPACITY`, `loadBalancerAddresses`) — do not overlap HCP runs.
+- A `nico-verity-hcp-ew-hostcfg` entry in `kcm-system/hcp-host-clusters`, which
+  `prepare-e2e-tests.yml` creates from `e2e_hcp_cluster_type_ids`.
+
+The ClusterType and HCPConfig are shared and never deleted. To change either,
+delete the type (no cluster may use it) and rerun: `ensure_exists` never
+replaces an existing object.
 
 ### East-west tests are per-backend
 
@@ -290,11 +346,13 @@ e2e/
     names.py           # per-run resource ids ({test}-{kind}-{run_id})
     k8s.py             # list/get CRs; find UFO/NICo peering objects by label + owner
     materialized_networking.py  # snapshot an owner's VPCs + UFO objects; assert gone after delete
+    host_network_config.py      # ClusterType host_agent / networkOperatorProfile: expectations from the YAML, NetworkBundle + NetworkOperatorConfig reads
     secgroups.py       # SG lifecycle, one rule vocabulary, effective-read asserts
     vpc_peering.py     # shared peering handshake (provision, CR/backend asserts)
     steps.py           # numbered runtime STEP progress (pytest -s)
     wait.py            # await_predicate / await_api_state(s) / await_api_absent(s)
   tests/
+    test_cluster_type_host_network_config.py
     test_hcp_cluster.py
     test_hcp_cluster_security_groups.py
     test_instance_group.py

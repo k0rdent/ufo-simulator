@@ -54,6 +54,22 @@ VERITY_PREREQS: tuple[tuple[str, str], ...] = (
     ("global/cluster-type-nico-verity-hcp-ew.yaml", "compute/cluster-types"),
 )
 
+# The Verity east-west ClusterType that also names a network operator profile
+# (`k8s.networkOperatorProfile`, KNF-622). Its pool's attachment template, the
+# one nico-verity-hcp-ew uses, sets `host_agent` (KNF-525), so the type carries a
+# pool's UFO HostConfig settings and the cluster's NetworkOperatorConfig both.
+# Kept out of GLOBAL_PREREQS and VERITY_PREREQS: test_network_templates
+# parametrizes over those, and every other test's run stays as it was. The type
+# references the verity schema and attachment templates, so ensure_verity_prereqs
+# has to run first.
+#
+# The HCPConfig is for the cluster test: the lab's management cluster has one
+# schedulable node, fewer than the 3 replicas of the seeded HCPConfigs.
+HOSTCFG_PREREQS: tuple[tuple[str, str], ...] = (
+    ("global/hcp-config-single-replica.yaml", "compute/hcp-configs"),
+    ("global/cluster-type-nico-verity-hcp-ew-hostcfg.yaml", "compute/cluster-types"),
+)
+
 
 def _auth_configured() -> bool:
     """True when API_BASE is set; JWT is minted in-process via helpers.auth."""
@@ -176,6 +192,15 @@ def ensure_verity_prereqs(session, api_base: str, region: str) -> None:
     cluster type there would be an object nothing can ever deploy from.
     """
     _ensure_prereqs(session, api_base, region, VERITY_PREREQS)
+
+
+def ensure_hostcfg_prereqs(session, api_base: str, region: str) -> None:
+    """Create the single-replica HCPConfig and the `nico-verity-hcp-ew-hostcfg` type.
+
+    Call ensure_global_prereqs and ensure_verity_prereqs first: the type
+    references the verity schema and attachment templates.
+    """
+    _ensure_prereqs(session, api_base, region, HOSTCFG_PREREQS)
 
 
 def fabric_backend() -> str:

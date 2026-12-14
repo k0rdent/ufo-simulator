@@ -1,0 +1,17 @@
+# POST /v1/regions/local/compute/hcp-configs
+#
+# Sizes the hosted control plane of a cluster on an hcp ClusterType whose
+# opConfig has no `hcp` key. The seeded small / medium / large all run 3
+# replicas, and the placement refuses them when the Control Platform has fewer
+# than 3 schedulable nodes (422 INSUFFICIENT_CAPACITY, TOO_FEW_NODES). The lab's
+# management cluster, which hosts every control plane, is a single node.
+#
+# Nothing but displayName / description / deprecated changes after create.
+id: e2e-single-replica
+displayName: E2E single replica
+description: One replica, 2Gi etcd quota. For a Control Platform with a single schedulable node.
+# 1, 3 or 5 only. One replica has no redundancy; the API documents it for demo
+# and test clusters.
+replicas: 1
+etcd:
+  quota: 2Gi
