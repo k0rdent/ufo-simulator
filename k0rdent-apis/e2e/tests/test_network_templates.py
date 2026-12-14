@@ -14,7 +14,12 @@ checks what only a lab can:
     pool and ``nico-lab`` MachineType: draft refused as a reference, in-use
     templates undeletable, deprecation keeping the existing type working;
   * the create-time checks that read lab objects: the address pool's prefix
-    window and the MachineType's existence.
+    window and the MachineType's existence;
+  * network quotas (k0rdent-apis KNF-637), where the deployed k0rdent-apis has
+    them: a project network schema copied from the lab's ``nico`` template is
+    charged the VPCs, networks and subnets the template declares, and gives
+    them back when it is deleted. Past a limit the copy is refused, checked
+    only where an operator has switched the dimension's enforcement on.
 
 Status codes and messages are the ones the upstream suite pins, so the two
 suites cannot drift.
@@ -23,10 +28,12 @@ suites cannot drift.
 from __future__ import annotations
 
 import copy
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
+import requests
 
 from conftest import (
     GLOBAL_PREREQS,
@@ -39,7 +46,7 @@ from conftest import (
     fabric_backend,
     load_template,
 )
-from helpers import api
+from helpers import api, wait
 from helpers.names import resource_id
 from helpers.steps import Steps
 
@@ -56,6 +63,16 @@ _ALL = {"limit": 500}
 _NICO_SCHEMA_YAML = "global/network-schema-template-nico.yaml"
 _NICO_ATTACHMENT_YAML = "global/network-attachment-template-nico-lab.yaml"
 _NICO_TYPE_YAML = "global/cluster-type-nico-hcp.yaml"
+
+_NETWORK_SCHEMAS = "networking/network-schemas"
+# The network quota dimensions (KNF-637), each with the network schema field
+# whose entries it counts: a schema is charged one per entry.
+_QUOTA_DIMENSIONS = {"vpc_count": "vpcs", "network_count": "networks", "subnet_count": "subnets"}
+# Far above what a lab project holds: refuses nothing, even while enforced.
+_QUOTA_ROOMY = 1000
+# A delete gives its count back once it settles, through compute's quota outbox.
+_QUOTA_TIMEOUT = 180
+_SCHEMA_TIMEOUT = 600
 
 
 # ---------------------------------------------------------------------------
@@ -172,6 +189,143 @@ class _Cleanup:
                 continue
             if resp.status_code not in (204, 404):
                 print(f"cleanup: DELETE {url} returned {resp.status_code}: {resp.text[:300]}")
+
+
+def _quota_org() -> str:
+    """The organization PROJECT belongs to: `kind` for the lab's `kind-main`."""
+    return (os.environ.get("E2E_ORG") or "kind").strip()
+
+
+def _declared(template: dict[str, Any]) -> dict[str, int]:
+    """What a schema copied from ``template`` is charged, per quota dimension."""
+    schema = template["networkSchema"]
+    return {dim: len(schema.get(field) or []) for dim, field in _QUOTA_DIMENSIONS.items()}
+
+
+class _ProjectQuota:
+    """PROJECT's own quota limits and recorded usage on the network dimensions.
+
+    Usage is read from the project's quota assignment, which reports a charged
+    dimension's usage whether or not its enforcement is on. The quota view omits
+    it while enforcement is off, the shipped default.
+    """
+
+    def __init__(self, session, api_base: str, org: str, project: str) -> None:
+        self._session = session
+        self.org = org
+        self.project = project
+        self._org_url = f"{api_base}/v1/regions/global/organizations/{org}"
+        self.assignments = f"{self._org_url}/quota-assignments"
+        self._target = {"targetType": "project", "targetId": project}
+
+    def list_assignments(self) -> requests.Response:
+        return self._session.get(self.assignments, params={"limit": 500}, timeout=30)
+
+    def own(self) -> dict[str, Any] | None:
+        resp = self.list_assignments()
+        api.raise_for_status(resp)
+        for assignment in resp.json().get("quotaAssignments") or []:
+            if (assignment.get("targetType"), assignment.get("targetId")) == ("project", self.project):
+                return assignment
+        return None
+
+    def put_limits(self, limits: dict[str, int]) -> requests.Response:
+        return self._session.put(self.assignments, json={**self._target, "limits": limits}, timeout=60)
+
+    def unassign(self) -> requests.Response:
+        return self._session.delete(self.assignments, json=self._target, timeout=60)
+
+    def usage(self) -> dict[str, int | None]:
+        own = self.own()
+        assert own is not None, f"project {self.project} no longer holds quota limits of its own"
+        return {dim: (own.get("usage") or {}).get(dim) for dim in _QUOTA_DIMENSIONS}
+
+    def view(self) -> dict[str, dict[str, Any]]:
+        """The project quota view's rows, by dimension."""
+        body = api.get_json(self._session, f"{self._org_url}/projects/{self.project}/quota")
+        return {row["dimension"]: row for row in body.get("dimensions") or []}
+
+
+@pytest.fixture
+def project_quota(session, api_base, project):
+    """Give PROJECT roomy limits of its own on the network dimensions; remove them after.
+
+    Skips where the deployed k0rdent-apis has no network quotas (KNF-637) or the
+    e2e identity cannot set a project's limits (an organization admin can), and
+    on a project that already holds limits of its own: unassigning could not put
+    those back as they were, so they are never replaced.
+    """
+    quota = _ProjectQuota(session, api_base, _quota_org(), project)
+    resp = quota.list_assignments()
+    if resp.status_code in (403, 404):
+        pytest.skip(
+            f"cannot read organization {quota.org!r}'s quota assignments ({resp.status_code}: "
+            f"{_message(resp)}); set E2E_ORG to {project}'s organization"
+        )
+    own = quota.own()
+    if own is not None:
+        pytest.skip(
+            f"project {project} holds quota limits of its own ({own.get('effectiveLimits')}); "
+            "the network quota checks replace a project's limits, and would not restore these"
+        )
+    resp = quota.put_limits({dim: _QUOTA_ROOMY for dim in _QUOTA_DIMENSIONS})
+    if resp.status_code == 422 and "unknown limits dimension" in _message(resp):
+        pytest.skip(f"the deployed k0rdent-apis has no network quotas (KNF-637): {_message(resp)}")
+    if resp.status_code == 403:
+        pytest.skip(f"the e2e identity cannot set project {project}'s quota limits: {_message(resp)}")
+    try:
+        api.raise_for_status(resp)
+        usage = resp.json().get("usage") or {}
+        uncharged = [dim for dim in _QUOTA_DIMENSIONS if usage.get(dim) is None]
+        if uncharged:
+            pytest.skip(f"the platform charges nothing for {', '.join(uncharged)} (usage null)")
+        yield quota
+    finally:
+        resp = quota.unassign()
+        if resp.status_code not in (204, 404):
+            print(f"cleanup: unassign project {project}'s quota limits returned "
+                  f"{resp.status_code}: {resp.text[:300]}")
+
+
+def _await_schema_settled(session, url: str, log: Steps | None = None) -> dict[str, Any]:
+    """Poll a project network schema until it is `active` or `failed`."""
+    def settled():
+        obj = api.get_json(session, url)
+        return obj if obj.get("state") in ("active", "failed") else None
+
+    return wait.await_predicate(
+        settled,
+        timeout=_SCHEMA_TIMEOUT,
+        interval=5,
+        desc=f"network schema {url.rsplit('/', 1)[-1]} active or failed",
+        steps=log,
+    )
+
+
+def _delete_schema(session, url: str, log: Steps | None = None) -> None:
+    """Delete a project network schema once it settles, and wait until it is gone.
+
+    DELETE refuses a schema that is still `creating` (409 CONFLICT_STATE).
+    """
+    _await_schema_settled(session, url, log)
+    resp = api.delete(session, url)
+    assert resp.status_code in (204, 404), f"DELETE {url}: {resp.status_code}: {resp.text[:500]}"
+    wait.await_predicate(
+        lambda: api.get(session, url).status_code == 404,
+        timeout=_SCHEMA_TIMEOUT,
+        interval=5,
+        desc=f"network schema {url.rsplit('/', 1)[-1]} gone",
+        steps=log,
+    )
+
+
+def _drop_schema(session, url: str) -> None:
+    """Best-effort _delete_schema for a finally block; never masks the test's failure."""
+    try:
+        if api.get(session, url).status_code != 404:
+            _delete_schema(session, url)
+    except Exception as exc:  # noqa: BLE001
+        print(f"cleanup: network schema {url}: {exc!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -438,3 +592,148 @@ def test_network_template_create_checks_lab_objects(
         log.done()
     finally:
         cleanup.run()
+
+
+def test_network_schema_from_template_counts_against_quota(
+    session, api_base, region, project, run_id, request, globals_ready, project_quota
+):
+    """A project network schema copied from the `nico` template is charged one
+    VPC, network and subnet per entry the template declares, keeps them once it
+    settles, and gives them back when it is deleted (KNF-637).
+
+    Usage is compared with what PROJECT held before, so tenant networks, subnets
+    or schemas created in it meanwhile by something else break the count.
+    Networking that clusters and instance groups create is not charged.
+    """
+    log = Steps("network schema from template counts against network quotas")
+    template = load_template(_NICO_SCHEMA_YAML)
+    declared = _declared(template)
+    template_link = _link(region, SCHEMA_TEMPLATES, template["id"])
+    schemas = api.region_url(api_base, region, _NETWORK_SCHEMAS, project)
+    schema_id = resource_id(request.node.name, "ns", run_id=run_id)
+    schema_url = f"{schemas}/{schema_id}"
+    created = False
+
+    try:
+        log.step(f"project {project}: limits listed in its quota view, usage before the copy")
+        view = project_quota.view()
+        for dim in _QUOTA_DIMENSIONS:
+            row = view.get(dim)
+            assert row is not None, f"project quota view has no {dim} row: {sorted(view)}"
+            own = [s for s in row.get("scopes") or [] if s.get("scope") == "project"]
+            assert len(own) == 1 and own[0].get("limit") == _QUOTA_ROOMY, (
+                f"{dim}: want one project scope with limit {_QUOTA_ROOMY}: {row}"
+            )
+        before = project_quota.usage()
+        enforced = [dim for dim in _QUOTA_DIMENSIONS if view[dim].get("enforced")]
+        log.ok(f"usage={before} enforced={enforced or 'none'}")
+
+        log.step(f"POST {_NETWORK_SCHEMAS}/from-template {schema_id} from {template_link}")
+        resp = session.post(
+            f"{schemas}/from-template",
+            json={"id": schema_id, "fromTemplate": template_link},
+            timeout=60,
+        )
+        created = resp.status_code in (200, 201)
+        assert resp.status_code == 201, f"{resp.status_code}: {resp.text[:500]}"
+        log.ok()
+
+        want = {dim: before[dim] + declared[dim] for dim in _QUOTA_DIMENSIONS}
+        log.step(f"usage goes up by what {template['id']} declares: {declared}")
+        wait.await_predicate(
+            lambda: project_quota.usage() == want,
+            timeout=_QUOTA_TIMEOUT,
+            interval=2,
+            desc=f"usage {want}",
+            steps=log,
+        )
+
+        log.step(f"{schema_id} settles and keeps its count, failed or not")
+        settled = _await_schema_settled(session, schema_url, log)
+        assert project_quota.usage() == want, (
+            f"after {schema_id} settled {settled['state']!r}: usage "
+            f"{project_quota.usage()}, want {want}"
+        )
+        log.ok(f"state={settled['state']}")
+
+        log.step(f"DELETE {schema_id}: usage back to {before}")
+        _delete_schema(session, schema_url, log)
+        wait.await_predicate(
+            lambda: project_quota.usage() == before,
+            timeout=_QUOTA_TIMEOUT,
+            interval=5,
+            desc=f"usage {before}",
+            steps=log,
+        )
+        log.done()
+    finally:
+        if created:
+            _drop_schema(session, schema_url)
+
+
+def test_network_schema_from_template_over_quota_is_refused(
+    session, api_base, region, project, run_id, request, globals_ready, project_quota
+):
+    """With no room left under PROJECT's limit, a copy of the `nico` template is
+    refused 409 QUOTA_EXCEEDED for every enforced network dimension, and no
+    schema is created (KNF-637).
+
+    Runs only where one of vpc_count, network_count and subnet_count is
+    enforced. Enforcement is off by default and platform-wide, and switching it
+    needs platform.quotas.manage, which the lab's e2e identity does not hold, so
+    the test never switches it. PROJECT's limits are lowered to its usage for
+    the test and removed after.
+    """
+    view = project_quota.view()
+    enforced = [dim for dim in _QUOTA_DIMENSIONS if (view.get(dim) or {}).get("enforced")]
+    if not enforced:
+        pytest.skip(
+            "enforcement of vpc_count, network_count and subnet_count is off (the shipped "
+            "default); switching it on needs platform.quotas.manage"
+        )
+    log = Steps("network schema from template refused over network quota")
+    template = load_template(_NICO_SCHEMA_YAML)
+    declared = _declared(template)
+    schemas = api.region_url(api_base, region, _NETWORK_SCHEMAS, project)
+    schema_id = resource_id(request.node.name, "ns", run_id=run_id)
+    schema_url = f"{schemas}/{schema_id}"
+    created = False
+
+    try:
+        used = project_quota.usage()
+        limits = {dim: used[dim] if dim in enforced else _QUOTA_ROOMY for dim in _QUOTA_DIMENSIONS}
+        log.step(f"project {project}: limits {limits} leave no room on {enforced}")
+        api.raise_for_status(project_quota.put_limits(limits))
+        log.ok()
+
+        log.step(f"POST {_NETWORK_SCHEMAS}/from-template {schema_id} -> 409 QUOTA_EXCEEDED")
+        resp = session.post(
+            f"{schemas}/from-template",
+            json={"id": schema_id, "fromTemplate": _link(region, SCHEMA_TEMPLATES, template["id"])},
+            timeout=60,
+        )
+        created = resp.status_code in (200, 201)
+        err = _error(resp)
+        assert resp.status_code == 409 and err.get("reason") == "QUOTA_EXCEEDED", (
+            f"{resp.status_code}: {resp.text[:500]}"
+        )
+        refused = {
+            (d.get("metadata") or {}).get("dimension"): d.get("metadata") or {}
+            for d in err.get("details") or []
+        }
+        for dim in enforced:
+            md = refused.get(dim)
+            assert md is not None, f"{dim} is not among the refused dimensions: {refused}"
+            got = (md.get("requested"), md.get("admissible"), md.get("bindingScope"))
+            assert got == (declared[dim], 0, "project"), f"{dim}: {md}"
+        log.ok(f"refused {sorted(refused)}")
+
+        log.step(f"no schema {schema_id}, usage unchanged")
+        gone = api.get(session, schema_url)
+        assert gone.status_code == 404, f"GET {schema_url} after a refusal: {gone.status_code}"
+        assert project_quota.usage() == used, f"usage {project_quota.usage()}, want {used}"
+        log.ok()
+        log.done()
+    finally:
+        if created:
+            _drop_schema(session, schema_url)
