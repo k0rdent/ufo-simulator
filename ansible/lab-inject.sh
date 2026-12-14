@@ -8,20 +8,26 @@
 # restart per rebuild.
 #
 # How it works:
-#   • Discovers the go package for the Deployment by walking
-#     services/*/cmd/<name>/main.go.
+#   • Discovers the go package for the Deployment: services/*/cmd/<dep>/
+#     (multi-binary services), else services/<dep>/cmd/ (k8s-monitor).
 #   • Compiles a static linux/amd64 binary into $BIN_DIR/<dep> on the
 #     CMP (the k0s node — hostPath source lives here).
 #   • Strategic-merge-patches the Deployment: adds a hostPath volume
-#     mounted at $MOUNT_PATH, sets container env BINARY=$MOUNT_PATH/<dep>.
-#   • The image's ENTRYPOINT `sh -c "exec ${BINARY}"` (see
-#     k0rdent-apis/build/Dockerfile.go-service) picks that up on restart,
-#     running your compiled binary instead of the baked-in one.
+#     mounted at $MOUNT_PATH and sets the container's command to
+#     $MOUNT_PATH/<dep>.
+#   • The images are distroless with an exec-form ENTRYPOINT
+#     ["/app/service"] (k0rdent-apis build/Dockerfile.go-service, since
+#     ad9cc1a / KCS-2994): no shell, no BINARY env to steer, so the
+#     container's command is the only hook. The charts set no command or
+#     args, so overriding it runs your binary exactly as the image would.
+#   • Verifies from the node, not via `kubectl exec` (there is no shell in
+#     the pod): finds the container's PID 1 by its cgroup and checks
+#     /proc/<pid>/exe is the binary just built.
 #
 # Idempotent — `rebuild` handles both first-time and repeat invocations:
 # strategic-merge patches merge by name key, so re-applying the same
-# volume/mount/env entries is a no-op. The interesting step is the fresh
-# binary + `rollout restart`.
+# volume/mount/command is a no-op, and a no-op patch is followed by a
+# `rollout restart` so the pod picks up the fresh binary.
 #
 # Multi-binary services (workflow → workflow + workflow-worker
 # Deployments) work naturally: each Deployment gets its own binary
@@ -83,8 +89,16 @@ find_pkg() {
   local match
   match=$(find "$K0RDENT_APIS_DIR/services" -maxdepth 3 -type d \
     -name "$dep" -path "*/cmd/*" 2>/dev/null | head -1)
-  [[ -n $match ]] || return 1
-  echo "./${match#"$K0RDENT_APIS_DIR"/}"
+  if [[ -n $match ]]; then
+    echo "./${match#"$K0RDENT_APIS_DIR"/}"
+    return 0
+  fi
+  # Single-binary services whose main package is cmd/ itself (k8s-monitor).
+  if [[ -f "$K0RDENT_APIS_DIR/services/$dep/cmd/main.go" ]]; then
+    echo "./services/$dep/cmd"
+    return 0
+  fi
+  return 1
 }
 
 # Chart convention: container name = deployment name. Fall back to
@@ -109,67 +123,95 @@ is_injected() {
   [[ "${n:-0}" -gt 0 ]]
 }
 
-# Verify PID 1 is running the binary we just built. Two checks:
-#
-#   1. `readlink /proc/1/exe` == $MOUNT_PATH/$dep — the BINARY env
-#      override is in effect (entrypoint execed the injected path, not
-#      the image's baked-in default).
-#
-#   2. `[ /proc/1/exe -ef $MOUNT_PATH/$dep ]` — same device+inode after
-#      following both symlinks. Catches "stale binary" cases the path
-#      check misses: go build writes via os.Rename, so after a build
-#      the file at $MOUNT_PATH/$dep has a fresh inode while a not-yet-
-#      restarted PID 1 still holds the old (now-unlinked) one; -ef
-#      returns false in that case.
-#
-# We deliberately don't use bare `stat -c %i /proc/1/exe` — coreutils
-# stat does NOT follow symlinks by default, so it would return the
-# procfs symlink's own inode (on procfs, device 0xN) rather than the
-# target's. `-ef` follows both sides and works under bash and busybox.
-verify_running_binary() {
-  local dep=$1
-  local expected="$MOUNT_PATH/$dep"
-  # One exec, two lines out: symlink target + identity result.
-  local out
-  out=$(kc exec "deploy/$dep" -- sh -c '
-    readlink /proc/1/exe
-    if [ /proc/1/exe -ef '"$expected"' ]; then echo match; else echo mismatch; fi
-  ' 2>/dev/null) || die "could not exec into deploy/$dep to verify"
+binary() { echo "$BIN_DIR/$1"; }
 
-  local exe_path identity
-  { IFS= read -r exe_path
-    IFS= read -r identity; } <<<"$out"
+# ── Looking into pods from the node ─────────────────────────────
+#
+# The images are distroless, so there is no shell to `kubectl exec` into.
+# The script runs on the node that hosts the pods (the hostPath binary has
+# to live there anyway), so read the container's process from the host's
+# /proc instead.
 
-  local deleted=""
-  if [[ "$exe_path" == *" (deleted)" ]]; then
-    exe_path="${exe_path% (deleted)}"
-    deleted=" (deleted)"
-  fi
-  if [[ "$exe_path" != "$expected" ]]; then
-    die "PID 1 exe is '$exe_path', expected '$expected' — pod is running the image's baked-in binary (patch didn't take, or you're looking at an older ReplicaSet's pod)"
-  fi
-  if [[ "$identity" != "match" ]]; then
-    die "PID 1 is running a stale copy of $expected — the file was replaced by go build but the process still holds the old inode. Delete the pod (or wait for the rolling restart to complete) to pick up the fresh binary."
-  fi
-  ok "PID 1 exe → $exe_path$deleted (same file as $expected on disk)"
+# "<pod> <container-id>" for every running, non-terminating pod of
+# deploy/<dep> — terminating pods of the previous ReplicaSet are skipped.
+running_containers() {
+  local dep=$1 cname=$2 selector
+  selector=$(kc get "deploy/$dep" -o json | jq -r '
+    .spec.selector.matchLabels | to_entries | map("\(.key)=\(.value)") | join(",")
+  ')
+  kc get pods -l "$selector" -o json | jq -r --arg c "$cname" '
+    .items[]
+    | select(.metadata.deletionTimestamp == null)
+    | .metadata.name as $pod
+    | .status.containerStatuses[]?
+    | select(.name == $c and .state.running != null and .containerID != null)
+    | "\($pod) \(.containerID | sub("^[a-z0-9-]+://"; ""))"
+  '
 }
 
-binary() { echo "$BIN_DIR/$1"; }
+# Host PID of the container's PID 1. The container's processes sit in a
+# cgroup whose path carries the container ID (cgroupfs and systemd drivers
+# alike); PID 1 is the one whose innermost PID namespace number is 1.
+container_pid1() {
+  local cid=$1 f pid
+  for f in $(grep -l -F "$cid" /proc/[0-9]*/cgroup 2>/dev/null || true); do
+    pid=${f#/proc/}
+    pid=${pid%/cgroup}
+    if awk '$1 == "NSpid:" { found = 1; ok = ($NF == 1) }
+            END { exit !(found && ok) }' "/proc/$pid/status" 2>/dev/null; then
+      echo "$pid"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Verify each running pod's PID 1 is the binary we just built, by
+# `[[ /proc/<pid>/exe -ef $BIN_DIR/$dep ]]` — same device+inode after
+# following both links. That also catches the stale-binary case: go build
+# writes via os.Rename, so after a build the file has a fresh inode while a
+# not-yet-restarted process still holds the old (now-unlinked) one.
+#
+# Not bare `stat -c %i /proc/<pid>/exe` — coreutils stat does NOT follow
+# symlinks by default, so it would return the procfs link's own inode.
+verify_running_binary() {
+  local dep=$1 cname=$2
+  local bin; bin=$(binary "$dep")
+  local list; list=$(running_containers "$dep" "$cname")
+  [[ -n $list ]] || die "no running pod of deploy/$dep to verify"
+
+  local pod cid pid exe_path
+  while read -r pod cid; do
+    pid=$(container_pid1 "$cid") \
+      || die "no process of pod $pod (container $cid) on this node — run this on the node that hosts it"
+    exe_path=$(readlink "/proc/$pid/exe" 2>/dev/null || echo "?")
+    if [[ /proc/$pid/exe -ef $bin ]]; then
+      ok "$pod: PID 1 (host pid $pid) exe → $exe_path (same file as $bin)"
+    elif [[ "$exe_path" == *" (deleted)" ]]; then
+      die "$pod is running a stale copy of $bin — the file was replaced by go build but the process still holds the old inode. Delete the pod (or wait for the rolling restart to complete) to pick up the fresh binary."
+    else
+      die "$pod: PID 1 exe is '$exe_path', not $bin — the pod is running the image's baked-in binary (patch didn't take)"
+    fi
+  done <<<"$list"
+}
 
 # ── Build & patch ───────────────────────────────────────────────
 
 build_binary() {
   local pkg=$1 out=$2
   log "compiling $pkg → $out"
-  # Static linux/amd64: matches the alpine image's runtime, no cgo deps.
+  # Static linux/amd64: the distroless/static image has no libc for cgo.
   ( cd "$K0RDENT_APIS_DIR" && \
     CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -o "$out" "$pkg" )
   chmod 0755 "$out"
 }
 
-# Strategic-merge patch — volumes/volumeMounts/env merge by name key, so
-# re-applying is a no-op.
+# Strategic-merge patch — volumes/volumeMounts merge by their keys and
+# command is a plain field, so re-applying is a no-op; kubectl then reports
+# "patched (no change)", which is printed for the caller. The BINARY env
+# delete clears what the pre-distroless version of this script set (a no-op
+# when absent).
 apply_inject_patch() {
   local dep=$1 cname=$2
   kc patch "deploy/$dep" --type=strategic --patch "
@@ -183,19 +225,21 @@ spec:
             type: Directory
       containers:
         - name: $cname
+          command: [\"$MOUNT_PATH/$dep\"]
           volumeMounts:
             - name: dev-binary
               mountPath: $MOUNT_PATH
               readOnly: true
           env:
             - name: BINARY
-              value: $MOUNT_PATH/$dep
-" >/dev/null
+              \$patch: delete
+"
 }
 
-# \$patch: delete removes the merge-key entry cleanly; dropping BINARY
-# from container env lets the image's Dockerfile default
-# (ENV BINARY=/app/\${CMD_NAME}) take effect again.
+# \$patch: delete removes the merge-key entry cleanly; command: null drops
+# the field, so the image's ENTRYPOINT runs again (the charts set no command
+# of their own). BINARY is deleted for Deployments injected by the
+# pre-distroless version of this script.
 #
 # Merge keys per field (from k8s API types.go patchMergeKey tags):
 #   • .spec.template.spec.volumes                 → name
@@ -215,6 +259,7 @@ spec:
           \$patch: delete
       containers:
         - name: $cname
+          command: null
           volumeMounts:
             - mountPath: $MOUNT_PATH
               \$patch: delete
@@ -250,29 +295,42 @@ mock_current() {
   kc get "cm/$WORKFLOW_CONFIGMAP" -o jsonpath='{.data.MOCK_MODE}' 2>/dev/null || true
 }
 
+# Value of env var $2 in host process $1, or <unset>. grep -z reads the
+# NUL-separated environ directly (a `tr | grep -m1` pipe could SIGPIPE tr
+# and trip pipefail).
+proc_env() {
+  local val
+  val=$(grep -z -m1 "^$2=" "/proc/$1/environ" 2>/dev/null | tr -d '\0') \
+    || { printf '<unset>'; return 0; }
+  printf '%s' "${val#*=}"
+}
+
 # What the running pods actually have, which is what matters — a ConfigMap
 # edit does nothing until the Deployments restart (envFrom is resolved once,
-# at container start).
+# at container start). Read from each pod's PID 1 on the node, as there is
+# no shell in the pod to ask; replicas that disagree print as "a,b".
 #
-# Retried, because `kubectl rollout status` returns while the old replica is
-# still terminating and `kubectl exec deploy/<x>` may select that pod — a
-# single attempt right after a restart reports a spurious failure. stderr is
-# captured separately rather than folded into the value, so a genuine exec
-# failure is quoted instead of being flattened into an opaque marker.
+# Retried: right after `kubectl rollout status` the new pod's status, or its
+# process, can lag a moment behind.
 mock_running() {
-  local dep=$1 out attempt errf
-  errf=$(mktemp)
-  for attempt in 1 2 3 4 5; do
-    if out=$(kc exec "deploy/$dep" -- sh -c 'printf %s "${MOCK_MODE-<unset>}"' 2>"$errf"); then
-      rm -f "$errf"
-      printf '%s' "$out"
+  local dep=$1 cname list pod cid pid vals
+  cname=$(container_name "$dep")
+  for _ in 1 2 3 4 5; do
+    vals=""
+    list=$(running_containers "$dep" "$cname")
+    if [[ -n $list ]]; then
+      while read -r pod cid; do
+        pid=$(container_pid1 "$cid") || { vals=""; break; }
+        vals+="$(proc_env "$pid" MOCK_MODE)"$'\n'
+      done <<<"$list"
+    fi
+    if [[ -n $vals ]]; then
+      sort -u <<<"${vals%$'\n'}" | paste -sd, -
       return 0
     fi
     sleep 2
   done
-  local err; err=$(head -1 "$errf")
-  rm -f "$errf"
-  printf '<exec failed: %s>' "${err:-no stderr}"
+  printf '<no running pod of deploy/%s found on this node>' "$dep"
 }
 
 cmd_mock() {
@@ -374,17 +432,18 @@ cmd_rebuild() {
   mkdir -p "$BIN_DIR"
   build_binary "$pkg" "$(binary "$dep")"
 
-  if is_injected "$dep"; then
+  # Always patch, so a Deployment injected by the pre-distroless version of
+  # this script (BINARY env, no command) is brought over too.
+  log "patching deploy/$dep (container=$cname) → command=$MOUNT_PATH/$dep"
+  local out; out=$(apply_inject_patch "$dep" "$cname")
+  if [[ "$out" == *"(no change)"* ]]; then
     log "deploy/$dep already patched — rollout restart to pick up new binary"
     kc rollout restart "deploy/$dep" >/dev/null
-  else
-    log "patching deploy/$dep (container=$cname) → BINARY=$MOUNT_PATH/$dep"
-    apply_inject_patch "$dep" "$cname"
-    # Strategic-merge patch changes the pod template hash → new
-    # ReplicaSet, so no explicit restart needed here.
   fi
+  # Otherwise the patch changed the pod template hash → new ReplicaSet, so
+  # no explicit restart is needed.
   kc rollout status "deploy/$dep" --timeout=120s
-  verify_running_binary "$dep"
+  verify_running_binary "$dep" "$cname"
   ok "deploy/$dep is running $(binary "$dep")"
 }
 

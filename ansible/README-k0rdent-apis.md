@@ -381,12 +381,20 @@ on the CMP (the k0s node), and strategic-merge-patches the Deployment
 to run *your* binary instead of the image's baked-in one. The pod
 otherwise starts exactly as a fresh rollout would.
 
-**How it works.** The k0rdent-apis images entrypoint is
-`sh -c "exec ${BINARY}"` with `ENV BINARY=/app/${CMD_NAME}` baked into
-the image (see [Dockerfile.go-service](../../k0rdent-apis/build/Dockerfile.go-service)).
-Setting `BINARY=/dev-bin/<dep>` at the Pod level overrides that
-default, and a hostPath volume mounted at `/dev-bin/` reads binaries
-from `/opt/lab-binaries/` on the CMP.
+**How it works.** The k0rdent-apis Go service images are distroless,
+with an exec-form `ENTRYPOINT ["/app/service"]` and no shell (k0rdent-apis
+`build/Dockerfile.go-service`, since KCS-2994). The script sets the
+container's `command` to `/dev-bin/<dep>`, and a hostPath volume mounted
+at `/dev-bin/` reads binaries from `/opt/lab-binaries/` on the CMP. The
+charts set no `command`/`args`, so the binary starts exactly as the
+image's would. With no shell in the pod, the script verifies from the
+node: it finds the container's PID 1 through its cgroup and checks that
+`/proc/<pid>/exe` is the file it just built. So run it on the CMP that
+hosts the pods.
+
+The package is found at `services/*/cmd/<dep>/` (e.g. `compute`,
+`infrastructure`, `workflow-worker`), else `services/<dep>/cmd/`
+(`k8s-monitor`); pass `--pkg` for anything else.
 
 **Iteration loop:**
 
@@ -401,9 +409,11 @@ sudo $INJ rebuild iam            # go build → /opt/lab-binaries/iam,
 sudo $INJ stop    iam            # reverse the patch, rollout, delete binary
 ```
 
-`rebuild` is idempotent — the first call adds the patch; subsequent
-calls skip the patch step (it's a no-op) and just recompile +
+`rebuild` is idempotent — the first call adds the patch; on later calls
+the patch is a no-op, so it recompiles and runs
 `kubectl rollout restart` so the pod re-execs with the fresh binary.
+A re-run of `k0rdent-apis.yml` (helm upgrade) drops the patch, so
+`rebuild` again after it.
 
 The same script toggles the workflow stack's mock mode, which the e2e
 suites need — see [Running the k0rdent-apis e2e suites](#running-the-k0rdent-apis-e2e-suites):
