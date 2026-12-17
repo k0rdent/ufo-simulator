@@ -39,6 +39,8 @@ backends:
     nico:
       enabled: {{ 'true' if nico_enabled else 'false' }}
       driver: nico
+      config:
+        networkDataProvider: {{ ufo_nico_network_data_provider }}
 host_agent:
   enabled: true
   binaryRootDir: "{{ ufo_host_agent_binary_root_dir }}"

@@ -387,6 +387,13 @@ ufo_host_agent_binary_root_dir: "{{ ufo_host_agent_s3_root }}/main/"
 # Empty means ufo.yml reads it at install time from the kubeconfig at kubeconfig_path
 # (tasks/ufo_host_agent_api_server_url.yml); set it to pin an address instead.
 ufo_host_agent_api_server_url: ""
+# How UFO delivers a NICo host's rendered netplan (provision.nico.config.networkDataProvider).
+# userdata: as cloud-init write_files/runcmd in NicoNetworkConfig spec.userdata, which reaches
+# instance-group hosts: k0rdent-apis passes spec.userdata through as the host's cloud-config and
+# drops spec.networkv2 whenever spec.userdata is set, which it always is with the host agent on.
+# network-config (UFO's default) leaves the netplan in spec.networkv2 only, so those hosts boot
+# with cloud-init's fallback DHCP on the first NIC by name, a fabric port, not enp1s0.
+ufo_nico_network_data_provider: userdata
 ufo_fabric_backend: netris
 
 verity_operator_mode: false
