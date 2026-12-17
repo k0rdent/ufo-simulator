@@ -125,6 +125,9 @@
     - name: Install Unified fabric operator via helm chart
       when: not ufo_dev_mode
       block:
+        - name: Find the k0s API URL for ufo-host-agent
+          ansible.builtin.include_tasks: tasks/ufo_host_agent_api_server_url.yml
+
         - name: Handle ufo templates
           block:
             - name: Render templates

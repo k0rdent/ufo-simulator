@@ -383,6 +383,10 @@ ufo_image_tag: 0.0.1-8586bfe.1769198335
 # passes its own version (ufo_image_tag) to pick the binary. ansible/vars/artifacts-*.yaml set the branch.
 ufo_host_agent_s3_root: https://unified-fabric-operator.s3.us-east-1.amazonaws.com
 ufo_host_agent_binary_root_dir: "{{ ufo_host_agent_s3_root }}/main/"
+# host_agent.apiServerURL: the k0s API URL ufo-host-agent on provisioned hosts connects to.
+# Empty means ufo.yml reads it at install time from the kubeconfig at kubeconfig_path
+# (tasks/ufo_host_agent_api_server_url.yml); set it to pin an address instead.
+ufo_host_agent_api_server_url: ""
 ufo_fabric_backend: netris
 
 verity_operator_mode: false
