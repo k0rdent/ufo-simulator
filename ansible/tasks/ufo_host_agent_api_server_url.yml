@@ -1,0 +1,54 @@
+---
+# Sets ufo_host_agent_api_server_url, the k0s API URL that ufo-host-agent on
+# hosts provisioned from this CMP connects to (UFO's host_agent.apiServerURL,
+# which UFO passes to the agent's install.sh as --api-url). Included by ufo.yml
+# before it renders templates/k8s/ufo/ufo_conf.yaml.
+#
+# The CMP's management address comes from the heat pool, so it differs between
+# labs. When ufo_host_agent_api_server_url is empty (the default), it is read
+# from the `server:` of the kubeconfig at kubeconfig_path. k0s.yml writes that
+# kubeconfig with `k0s kubeconfig admin`, so the URL is the API address and
+# port k0s chose for this CMP, which its serving certificate covers and which
+# every play here already uses to reach the API. Set the variable (for example
+# -e ufo_host_agent_api_server_url=https://10.10.0.247:6443) to pin another
+# address.
+#
+# Variables:
+#   ufo_host_agent_api_server_url — optional override, default "".
+#   kubeconfig_path — required, the CMP's admin kubeconfig.
+
+- name: Read the k0s API URL from the kubeconfig
+  when: ufo_host_agent_api_server_url | default('') | length == 0
+  block:
+    # Prints only the server URL; the kubeconfig's keys stay out of Ansible vars.
+    - name: Read the kubeconfig's server URL
+      ansible.builtin.command:
+        argv:
+          - kubectl
+          - "--kubeconfig={{ kubeconfig_path }}"
+          - config
+          - view
+          - --minify
+          - "--output=jsonpath={.clusters[0].cluster.server}"
+      register: ufo_kubeconfig_server
+      changed_when: false
+      check_mode: false
+
+    - name: Use it as the host agent's API URL
+      ansible.builtin.set_fact:
+        ufo_host_agent_api_server_url: "{{ ufo_kubeconfig_server.stdout | trim }}"
+
+- name: Check the host agent's API URL
+  vars:
+    api_host: "{{ ufo_host_agent_api_server_url | urlsplit('hostname') | default('', true) }}"
+  ansible.builtin.assert:
+    that:
+      - ufo_host_agent_api_server_url is match('https://')
+      - api_host | length > 0
+      - api_host not in ['localhost', '::1']
+      - api_host is not match('127[.]')
+    fail_msg: >-
+      host_agent.apiServerURL would be '{{ ufo_host_agent_api_server_url }}'.
+      It must be an https URL that provisioned hosts can reach, not a loopback
+      address. Set ufo_host_agent_api_server_url to the CMP's k0s API URL.
+    success_msg: "ufo-host-agent will connect to {{ ufo_host_agent_api_server_url }}"

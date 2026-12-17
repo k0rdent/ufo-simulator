@@ -42,5 +42,5 @@ backends:
 host_agent:
   enabled: true
   binaryRootDir: "{{ ufo_host_agent_binary_root_dir }}"
-  apiServerURL: "https://10.10.0.240:6443"
+  apiServerURL: "{{ ufo_host_agent_api_server_url }}"
   insecureSkipTLSVerify: true   # default; set false + caFileContent for prod
