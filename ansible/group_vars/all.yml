@@ -338,6 +338,16 @@ br_pxe_dhcp:
   netmask: 255.255.255.0
   lease_time: 1h
 
+# cloud-init phone_home of NICo instances (ansible/phone-home.yml). NICo adds a phone_home
+# to 169.254.169.254:7777 to every instance's user-data; without an answer cloud-final.service
+# retries it for ~22 minutes. Servers on these bridges get it answered by the CMP.
+nico_phone_home:
+  enabled: true
+  listen_ip: "{{ br_pxe_ip }}"
+  port: 7777
+  interfaces:
+    - "{{ br_pxe_name }}"
+
 br_mgmt_name: br-mgmt
 
 br_mgmt_netmask: 24

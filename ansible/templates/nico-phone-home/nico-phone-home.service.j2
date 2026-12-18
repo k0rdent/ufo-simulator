@@ -1,0 +1,15 @@
+[Unit]
+Description=Answer cloud-init phone_home of NICo instances (169.254.169.254:{{ nico_phone_home.port }})
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/nico-phone-home --listen {{ nico_phone_home.listen_ip }} --port {{ nico_phone_home.port }}
+# The listen address is on a bridge that may come up after this unit starts.
+Restart=always
+RestartSec=5
+DynamicUser=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -79,6 +79,9 @@ ansible-playbook ${ANSIBLE_INTENTORY_ARG} ${UFO_SIMULATOR_ANSIBLE_DIR}/linux.yml
 
 if [[ ${NODE_TYPE} == "cmp" ]]; then
     ansible-playbook ${ANSIBLE_INTENTORY_ARG} ${UFO_SIMULATOR_ANSIBLE_DIR}/dhcp-server.yml --limit ${HOSTNAME}
+    if [[ ${NICO_ENABLE} == "true" ]]; then
+        ansible-playbook ${ANSIBLE_INTENTORY_ARG} ${UFO_SIMULATOR_ANSIBLE_DIR}/phone-home.yml --limit ${HOSTNAME}
+    fi
 fi
 
 if [[ ${NODE_TYPE} == "gtw" ]]; then
