@@ -1,0 +1,100 @@
+---
+# Answer cloud-init's phone_home on the CMP.
+#
+# NICo adds a phone_home block to every instance's user-data, POSTing to
+# http://169.254.169.254:7777/latest/meta-data/phone_home. Nothing in the simulator answered it,
+# so cloud-init retried 10 times (~2 minutes each) and cloud-final.service took ~22 minutes;
+# ufo-host-agent.service, ordered after cloud-final.service, waited as long.
+#
+# The servers route through the CMP's bridges, so nftables DNATs 169.254.169.254:7777 arriving
+# on them to nico-phone-home.service on the bridge address. A DNAT rather than 169.254.169.254
+# on the host itself: the CMP is a cloud VM and reaches its own metadata service at that address.
+# Run after linux.yml so the bridges and nftables are configured.
+
+- name: Answer cloud-init phone_home of NICo instances
+  hosts: cmps
+  connection: local
+  gather_facts: false
+  become: true
+
+  vars_files:
+    - ./vars/common.yml
+    - ./vars/{{ artifacts_vars_file }}
+    - ./vars/{{ sdn_provider }}.yml
+
+  handlers:
+    - name: Restart nico-phone-home
+      ansible.builtin.systemd:
+        name: nico-phone-home.service
+        state: restarted
+        daemon_reload: true
+
+    # Load only this table: restarting nftables would flush the whole ruleset, k0s's and
+    # Calico's rules included.
+    - name: Load phone_home nftables rules
+      ansible.builtin.command: nft -f /etc/nftables.d/ufo-phone-home.nft
+      changed_when: true
+
+  tasks:
+    - name: Install the phone_home responder
+      when: nico_phone_home.enabled | bool
+      ansible.builtin.copy:
+        src: files/nico-phone-home/nico-phone-home.py
+        dest: /usr/local/bin/nico-phone-home
+        owner: root
+        group: root
+        mode: "0755"
+      notify: Restart nico-phone-home
+
+    - name: Install nico-phone-home.service
+      when: nico_phone_home.enabled | bool
+      ansible.builtin.template:
+        src: nico-phone-home/nico-phone-home.service.j2
+        dest: /etc/systemd/system/nico-phone-home.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart nico-phone-home
+
+    - name: Enable and start nico-phone-home.service
+      when: nico_phone_home.enabled | bool
+      ansible.builtin.systemd:
+        name: nico-phone-home.service
+        enabled: true
+        state: started
+        daemon_reload: true
+
+    - name: Install the phone_home nftables rules
+      when: nico_phone_home.enabled | bool
+      ansible.builtin.template:
+        src: nico-phone-home/ufo-phone-home.nft.j2
+        dest: /etc/nftables.d/ufo-phone-home.nft
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Load phone_home nftables rules
+
+    - name: Stop nico-phone-home.service when disabled
+      when: not (nico_phone_home.enabled | bool)
+      ansible.builtin.systemd:
+        name: nico-phone-home.service
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Remove the phone_home responder when disabled
+      when: not (nico_phone_home.enabled | bool)
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/systemd/system/nico-phone-home.service
+        - /usr/local/bin/nico-phone-home
+        - /etc/nftables.d/ufo-phone-home.nft
+
+    - name: Remove the phone_home nftables table when disabled
+      when: not (nico_phone_home.enabled | bool)
+      ansible.builtin.command: nft delete table ip ufo_phone_home
+      register: phone_home_nft_delete
+      changed_when: phone_home_nft_delete.rc == 0
+      failed_when: false

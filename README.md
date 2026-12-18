@@ -57,6 +57,17 @@ Each VM gets a management NIC using QEMU user-mode networking with SSH port forw
 - leaf-0:  localhost:2201 → VM:22
 - etc.
 
+### cloud-init phone_home
+
+NICo adds a `phone_home` block to every instance's user-data, POSTing to
+`http://169.254.169.254:7777/latest/meta-data/phone_home`. With no answer cloud-init retries it
+10 times, about 2 minutes each, so `cloud-final.service` and everything ordered after it
+(`ufo-host-agent.service` among them) wait ~22 minutes. `ansible/phone-home.yml`, run by
+`deploy/install.sh` on the CMP when NICo is enabled, answers it: nftables DNATs
+169.254.169.254:7777 arriving on the server bridges (`nico_phone_home.interfaces`, `br-pxe` by
+default) to `nico-phone-home.service` on the bridge address, which replies 200 and logs each host
+(`journalctl -u nico-phone-home`). Set `nico_phone_home.enabled: false` to remove it.
+
 ## Useful Commands
 
 ```bash

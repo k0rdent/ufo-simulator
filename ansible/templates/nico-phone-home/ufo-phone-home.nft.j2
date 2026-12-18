@@ -1,0 +1,14 @@
+# Sends cloud-init's phone_home from the servers (NICo's 169.254.169.254:{{ nico_phone_home.port }})
+# to nico-phone-home.service on this host. Managed by ansible/phone-home.yml.
+#
+# Declaring the table, deleting it and declaring it again makes this file safe to load on its
+# own with `nft -f`, again and again, without touching the rest of the ruleset (k0s and Calico
+# keep theirs), and also from nftables.conf after its `flush ruleset`.
+table ip ufo_phone_home
+delete table ip ufo_phone_home
+table ip ufo_phone_home {
+    chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        iifname { {% for i in nico_phone_home.interfaces %}"{{ i }}"{{ ", " if not loop.last }}{% endfor %} } ip daddr 169.254.169.254 tcp dport {{ nico_phone_home.port }} dnat to {{ nico_phone_home.listen_ip }}:{{ nico_phone_home.port }}
+    }
+}
