@@ -10,9 +10,12 @@ name: bump-operator-artifacts
 # Branch mapping for netris-operator: workflow input "main" → git branch
 # "extensions"; other releases (e.g. release-v0.3.x) use the same branch name.
 #
-# Requires repo secret GH_RUNNERS_READ_PAT (PAT that can read Actions artifacts from
-# k0rdent/unified-fabric-operator, k0rdent/verity-operator, k0rdent/nico-operator,
-# k0rdent/netris-operator).
+# Reads the operator repos with a GitHub App installation token. Requires the
+# k0rdent organization secrets OPERATOR_ARTIFACTS_APP_ID and
+# OPERATOR_ARTIFACTS_APP_PRIVATE_KEY to be shared with this repository; the app
+# must be installed on k0rdent/unified-fabric-operator, k0rdent/verity-operator,
+# k0rdent/nico-operator and k0rdent/netris-operator with read access to
+# Contents and Actions (IT-90311).
 
 on:
   schedule:
@@ -80,10 +83,20 @@ jobs:
       image_version: ${{ steps.fetch.outputs.image_version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Create GitHub App token for unified-fabric-operator
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.OPERATOR_ARTIFACTS_APP_ID }}
+          private-key: ${{ secrets.OPERATOR_ARTIFACTS_APP_PRIVATE_KEY }}
+          owner: k0rdent
+          repositories: unified-fabric-operator
+          permission-actions: read
+          permission-contents: read
       - name: Get latest unified-fabric-operator
         id: fetch
         env:
-          GH_TOKEN: ${{ secrets.GH_RUNNERS_READ_PAT }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           TARGET_REPO: k0rdent/unified-fabric-operator
           WORKFLOW_ID: dev-build-artifacts.yml
           TARGET_BRANCH: ${{ needs.resolve-release.outputs.branch }}
@@ -100,10 +113,20 @@ jobs:
       image_version: ${{ steps.fetch.outputs.image_version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Create GitHub App token for verity-operator
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.OPERATOR_ARTIFACTS_APP_ID }}
+          private-key: ${{ secrets.OPERATOR_ARTIFACTS_APP_PRIVATE_KEY }}
+          owner: k0rdent
+          repositories: verity-operator
+          permission-actions: read
+          permission-contents: read
       - name: Get latest verity-operator
         id: fetch
         env:
-          GH_TOKEN: ${{ secrets.GH_RUNNERS_READ_PAT }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           TARGET_REPO: k0rdent/verity-operator
           WORKFLOW_ID: dev-build-artifacts.yml
           TARGET_BRANCH: ${{ needs.resolve-release.outputs.branch }}
@@ -120,10 +143,20 @@ jobs:
       image_version: ${{ steps.fetch.outputs.image_version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Create GitHub App token for nico-operator
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.OPERATOR_ARTIFACTS_APP_ID }}
+          private-key: ${{ secrets.OPERATOR_ARTIFACTS_APP_PRIVATE_KEY }}
+          owner: k0rdent
+          repositories: nico-operator
+          permission-actions: read
+          permission-contents: read
       - name: Get latest nico-operator
         id: fetch
         env:
-          GH_TOKEN: ${{ secrets.GH_RUNNERS_READ_PAT }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           TARGET_REPO: k0rdent/nico-operator
           WORKFLOW_ID: dev-build-artifacts.yml
           TARGET_BRANCH: ${{ needs.resolve-release.outputs.branch }}
@@ -140,10 +173,20 @@ jobs:
       image_version: ${{ steps.fetch.outputs.image_version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Create GitHub App token for netris-operator
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.OPERATOR_ARTIFACTS_APP_ID }}
+          private-key: ${{ secrets.OPERATOR_ARTIFACTS_APP_PRIVATE_KEY }}
+          owner: k0rdent
+          repositories: netris-operator
+          permission-actions: read
+          permission-contents: read
       - name: Get latest netris-operator
         id: fetch
         env:
-          GH_TOKEN: ${{ secrets.GH_RUNNERS_READ_PAT }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
           TARGET_REPO: k0rdent/netris-operator
           WORKFLOW_ID: dev-build-artifacts.yml
           TARGET_BRANCH: ${{ needs.resolve-release.outputs.netris_branch }}
