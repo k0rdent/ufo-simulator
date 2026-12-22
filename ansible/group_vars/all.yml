@@ -541,3 +541,5 @@ users:
       - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDTqwm8l33tGVsiLmrSH6xvzWutNg51ls29AelBwp4dh yar@yisakov-lpt"
       - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKwcYGMXm8xg4Fa6ZXQ3ubLyQ21G8n8hSpYR3ihsDqSc"
       - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEmtor9LrhBLZT5dYmekpIu0kuWn34TyvMwSHR+Nj3tG ishakhat@mirantis.com"
+      - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFwXO2XP/Mn+57WxuPtHb6lCWhU3W7lhSWGICyX098ig prazumovsky@mirantis.com"
+      - "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKd7R2rrO0iQ3NByiqZqUwpAtZjjd8NE8ag1mV3IMiJu asamoylov@mirantis.com"
