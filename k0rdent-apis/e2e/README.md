@@ -64,6 +64,7 @@ pytest tests/test_vpc_peering_inter_project.py -s
 pytest tests/test_tenant_vpc_networks.py -s             # minutes; creates no machine
 pytest tests/test_instance_group_tenant_networks.py -s  # one nico-lab server
 pytest tests/test_cluster_tenant_networks.py -s        # standalone cluster, two nico-lab servers
+pytest tests/test_vsna_nvlink.py -s                 # about 50 min; not in -m smoke
 
 # By marker
 pytest -m hcp -s
@@ -180,6 +181,7 @@ Resource ids for clusters, instance groups, and security groups are
 | `test_tenant_vpc_networks.py` | `smoke`, `tenantvpc` | **KNF-690; creates no machine; minutes.** A VPC of the project's own (`creating` → `active`, no `ownerKind`, backend `nico`), get/list, PATCH (empty description clears); an `l3vpn` network in it (`vpcId`, `?vpc=` filter, PATCH) and the network refusals (no `vpcId`, `l2vpn`, `mtu`, unknown `vpcId`: 400/422, nothing written); a subnet from the routable `global-public` pool with `allocateGateway` (CIDR inside the pool, gateway = last usable address), get/list, a body with `cidr` refused, the same subnet id on a second network refused (409 `CONFLICT_DUPLICATE`); the VPC's default security group seeded from the UFO Subnet's CIDR, and gone with the last subnet; VPC delete refused while it has a network and network delete while it has a subnet (409 `CONFLICT_IN_USE`); teardown subnet → network → VPC to 404. See [Tenant VPCs](#tenant-vpcs-networks-and-project-attachments) |
 | `test_instance_group_tenant_networks.py` | `smoke`, `bmaas`, `tenantvpc` | **KNF-690.** VPC → `l3vpn` network → subnet → project network attachment (the lab pool's NIC layout moved onto the tenant network) → instance group on `nico-hcp` whose pool links the attachment; asserts the group is `active`, echoes the link and owns no VPC, each instance runs with an address from the subnet, and subnet, network, attachment and VPC deletes are refused while in use (409 `CONFLICT_IN_USE`); teardown IG → attachment → subnet → network → VPC. Skips until the deployment serves project attachments |
 | `test_cluster_tenant_networks.py` | `tenantvpc` | **KNF-692; `MOCK_MODE` off; two nico-lab servers.** VPC → `node` network + subnet with the project attachment, and `vip` network + subnet without a gateway, which no attachment uses → standalone cluster on `nico-standalone` whose pools link the attachment and whose `vipSubnet` names the VIP subnet. Asserts the create refusals (`vipSubnet` left out, without project attachments, unknown, or the node subnet), the create and GET's `vipSubnet` `{id, subnet}` and pool links; while it lives a PATCH of `vipSubnet` (409 `CONFLICT_IMMUTABLE`), a second cluster on the VIP subnet, an attachment on the VIP network and the deletes of both subnets, both networks, the attachment and the VPC (409 `CONFLICT_IN_USE`, each by its message); the ClusterDeployment's endpoint VIP is the subnet's first usable address and the bundles sit on the tenant network; `active` + ClusterDeployment Ready, no VPC or network of its own, the tenant VPC's effective security groups; deleting it removes its bundles and leaves the tenant objects. See [Tenant VPCs](#tenant-vpcs-networks-and-project-attachments) |
+| `test_vsna_nvlink.py` | `nvlink` | A VM takes 2 of a host's 4 GPUs through a `VirtServerNicAttachment` and keeps them over a restart, another VM takes them over, then they go back to the host; checked in UFO, CAPN and the NICo REST API. See [below](#vms-gpus-over-nvlink) |
 
 **Every test that deletes a cluster or instance group also asserts its
 materialized networking went with it** (`helpers/materialized_networking.py`):
@@ -280,6 +282,20 @@ change either, delete the type (no cluster may use it) and rerun: `ensure_exists
 never replaces an existing object. The ClusterType test therefore creates the
 type only on a lab that lacks it; on any later run it reads the existing one
 back.
+
+### VMs' GPUs over NVLink
+
+`test_vsna_nvlink.py` starts no VM: it writes the `VirtServerNicAttachment` a VM
+provider would. It skips unless UFO has that CRD and every NICo machine has 4
+GPUs; the simulator's mock gives each server 1 today, so a standard lab skips it.
+It also needs a CAPN and a nico-core-mock that report NVLink status, one
+available `nico-lab` server, `MOCK_MODE` off, and a Control Platform open to the
+project's organization with `settings.loadBalancerAddresses` above its default of
+1, which Traefik's Service already uses.
+
+For the takeover it serves a temporary webhook on 127.0.0.1 that holds one UFO
+write open (`helpers/held_update.py`): UFO must not call the second VM `Attached`
+while it is taking the GPUs away. Without that the two overlap for milliseconds.
 
 ### East-west tests are per-backend
 
@@ -454,9 +470,12 @@ e2e/
     k8s.py             # list/get CRs; find UFO/NICo peering objects by label + owner
     materialized_networking.py  # snapshot an owner's VPCs + UFO objects; assert gone after delete
     host_network_config.py      # ClusterType host_agent / networkOperatorProfile: expectations from the YAML, NetworkBundle + NetworkOperatorConfig reads
+    held_update.py     # hold one update of a CR open with a temporary webhook, to test a race
+    nico.py            # read-only NICo REST: GPUs per machine, an instance's NVLink interfaces
     secgroups.py       # SG lifecycle, one rule vocabulary, effective-read asserts
     tenant_networks.py # tenant VPC / network / subnet / project attachment lifecycle, child-first teardown
     vpc_peering.py     # shared peering handshake (provision, CR/backend asserts)
+    vsna.py            # VirtServerNicAttachments and the host's GPU -> partition list in UFO, CAPN and NICo
     steps.py           # numbered runtime STEP progress (pytest -s)
     wait.py            # await_predicate / await_api_state(s) / await_api_absent(s)
   tests/
@@ -471,6 +490,7 @@ e2e/
     test_tenant_vpc_networks.py
     test_vpc_peering_intra_project.py
     test_vpc_peering_inter_project.py
+    test_vsna_nvlink.py
 ```
 
 `helpers/secgroups.py` holds everything both SG scenarios share. Its
@@ -509,6 +529,8 @@ scenarios/templates/
     security-group-*.yaml
   vpc_peering/                         # test_vpc_peering_{intra,inter}_project.py
     peering.yaml
+  vsna_nvlink/                         # test_vsna_nvlink.py
+    cluster.yaml
 ```
 
 The peering tests deliberately reuse the `hcp_cluster` and `instance_group`

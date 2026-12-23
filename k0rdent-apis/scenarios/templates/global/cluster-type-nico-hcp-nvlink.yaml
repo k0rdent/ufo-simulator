@@ -1,0 +1,33 @@
+# cluster-type-nico-hcp.yaml with every GPU of the workers on NVLink. Only
+# test_vsna_nvlink.py deploys it.
+id: nico-hcp-nvlink
+displayName: NICo HCP k0s + NVLink
+networkSchemaRef:
+  template: /v1/regions/local/networking/network-schema-templates/nico-nvlink
+k8s:
+  k0sNetworkProvider: calico
+  k0sVersion: v1.36.1
+  podCidrs:
+    - 10.243.0.0/16
+  serviceCidrs:
+    - 10.95.0.0/16
+  clusterTemplateName: cluster-nico-0-0-0-main
+  clusterTemplateVersion: 0.0.0-main
+  services: []
+  # No `hcp` key in opConfig, so each cluster names an HCPConfig.
+  controlPlane:
+    type: hcp
+    bootstrapConfig: {}
+    opConfig: {}
+  workers:
+    defaults: {}
+nodePools:
+  - id: default
+    role: worker
+    # Must be one of the attachment template's machineTypes.
+    machineType: /v1/regions/local/infrastructure/machine-types/nico-lab
+    nodeCountMin: 1
+    nodeCountMax: 6
+    nodeCountDefault: 1
+    networkAttachmentRef:
+      template: /v1/regions/local/networking/network-schema-templates/nico-nvlink/network-attachment-templates/nico-lab-nvlink
