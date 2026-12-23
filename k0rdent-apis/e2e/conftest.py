@@ -70,6 +70,18 @@ HOSTCFG_PREREQS: tuple[tuple[str, str], ...] = (
     ("global/cluster-type-nico-verity-hcp-ew-hostcfg.yaml", "compute/cluster-types"),
 )
 
+# Workers with 4 GPUs on NVLink. Only test_vsna_nvlink deploys the type, so it
+# stays out of GLOBAL_PREREQS. The HCPConfig is the single-replica one above.
+NVLINK_PREREQS: tuple[tuple[str, str], ...] = (
+    ("global/hcp-config-single-replica.yaml", "compute/hcp-configs"),
+    ("global/network-schema-template-nico-nvlink.yaml", SCHEMA_TEMPLATES),
+    (
+        "global/network-attachment-template-nico-lab-nvlink.yaml",
+        attachment_templates("nico-nvlink"),
+    ),
+    ("global/cluster-type-nico-hcp-nvlink.yaml", "compute/cluster-types"),
+)
+
 
 def _auth_configured() -> bool:
     """True when API_BASE is set; JWT is minted in-process via helpers.auth."""
@@ -201,6 +213,14 @@ def ensure_hostcfg_prereqs(session, api_base: str, region: str) -> None:
     references the verity schema and attachment templates.
     """
     _ensure_prereqs(session, api_base, region, HOSTCFG_PREREQS)
+
+
+def ensure_nvlink_prereqs(session, api_base: str, region: str) -> None:
+    """Create the NVLink templates and the `nico-hcp-nvlink` type.
+
+    Call ensure_global_prereqs first: the schema names its address pool.
+    """
+    _ensure_prereqs(session, api_base, region, NVLINK_PREREQS)
 
 
 def fabric_backend() -> str:

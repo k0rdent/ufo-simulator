@@ -22,8 +22,11 @@ node pool. Neither carries `networkSchema` / `networkAttachment` inline.
 | `cluster-type-netris-hcp-ew.yaml` | `compute/cluster-types` (HCP + Netris E/W rails eth-ew0..3; also used by `instance_group_ew`) → `nico-netris-ew` / `nico-lab-netris-ew` |
 | `cluster-type-nico-verity-hcp-ew.yaml` | `compute/cluster-types` (HCP + Verity E/W; verity labs only) → `nico-verity-ew` / `nico-lab-verity-ew` |
 | `cluster-type-nico-verity-ew.yaml` | `compute/cluster-types` (BMaaS + Verity E/W; no test deploys it) → same templates as above |
-| `hcp-config-single-replica.yaml` | `compute/hcp-configs` (1 control-plane replica; the seeded ones run 3, more than a single-node lab can place) — only `ensure_hostcfg_prereqs` creates it |
+| `hcp-config-single-replica.yaml` | `compute/hcp-configs` (1 control-plane replica; the seeded ones run 3, more than a single-node lab can place) — only `ensure_hostcfg_prereqs` and `ensure_nvlink_prereqs` create it |
 | `cluster-type-nico-verity-hcp-ew-hostcfg.yaml` | `compute/cluster-types` (`nico-verity-hcp-ew` plus `k8s.networkOperatorProfile`; verity labs only) → `nico-verity-ew` / `nico-lab-verity-ew`, whose `host_agent` it inherits — only `ensure_hostcfg_prereqs` creates it |
+| `network-schema-template-nico-nvlink.yaml` | `networking/network-schema-templates` (NICo + NVLink) — only `ensure_nvlink_prereqs` creates it |
+| `network-attachment-template-nico-lab-nvlink.yaml` | `networking/network-schema-templates/nico-nvlink/network-attachment-templates` (all 4 GPUs on NVLink) — only `ensure_nvlink_prereqs` creates it |
+| `cluster-type-nico-hcp-nvlink.yaml` | `compute/cluster-types` (HCP + NVLink) → `nico-nvlink` / `nico-lab-nvlink` — only `ensure_nvlink_prereqs` creates it |
 
 `cluster-type-nico-verity-hcp-ew-hostcfg.yaml` is the one place a ClusterType sets
 a network operator profile (applied as the cluster's UFO NetworkOperatorConfig)
@@ -36,7 +39,7 @@ so no other test depends on them, and it must run after `ensure_verity_prereqs`.
 
 Create in dependency order — address pools, schema templates, attachment
 templates, cluster types — with `ensure_global_prereqs` /
-`ensure_verity_prereqs` / `ensure_hostcfg_prereqs` (or `k0r.sh create`); leave in place after the run.
+`ensure_verity_prereqs` / `ensure_hostcfg_prereqs` / `ensure_nvlink_prereqs` (or `k0r.sh create`); leave in place after the run.
 
 Network templates cannot change after create (only their `status` moves,
 forward), and cannot be deleted while a ClusterType references them. To change
@@ -46,4 +49,4 @@ them. `ensure_exists` only creates, so an edited YAML never reaches a lab that
 already holds the object.
 
 Scenario-specific bodies live in sibling folders named after the e2e scenario
-(`hcp_cluster/`, `hcp_cluster_ew/`, `hcp_cluster_ew_verity_hostcfg/`, `hcp_cluster_security_groups/`, …).
+(`hcp_cluster/`, `hcp_cluster_ew/`, `hcp_cluster_ew_verity_hostcfg/`, `hcp_cluster_security_groups/`, `vsna_nvlink/`, …).
