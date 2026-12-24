@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
-from helpers import api, wait
+from helpers import api, k8s, wait
 
 if TYPE_CHECKING:
     from helpers.steps import Steps
@@ -400,3 +400,87 @@ def available_servers(session, api_base: str, region: str, machine_type: str) ->
     if resp.status_code != 200:
         return None
     return len(resp.json().get("servers") or [])
+
+
+# ---------------------------------------------------------------------------
+# The UFO objects behind a tenant VPC, network and subnet
+# ---------------------------------------------------------------------------
+#
+# What the KNF-690 workflows apply, in the project namespace prj-<project>
+# unless noted:
+#
+#   VPC      Vpc <ufoCrName> (vpc-<vpc uid>), spec.backend
+#   network  Network net-<network uid>, spec.vpc = the VPC's ufoCrName
+#   subnet   SubnetAllocation sna-<subnet uid>, which creates Subnet
+#            sn-<subnet uid> (spec.cidr = the API's cidr); the CIDR is carved
+#            by SubnetPoolAllocation snpa-<subnet uid> in the platform's system
+#            namespace, which differs per lab, so it is looked up by name
+#   default  SecurityGroup sg-<group uid>, rewritten as the VPC's subnets
+#   group    come and go and deleted with the last one
+
+UFO_GROUP = "ufo.mirantis.com"
+UFO_VERSION = "v1alpha1"
+
+
+def ufo_network_name(network_uid: str) -> str:
+    return f"net-{network_uid}"
+
+
+def ufo_subnet_name(subnet_uid: str) -> str:
+    return f"sn-{subnet_uid}"
+
+
+def ufo_subnet_allocation_name(subnet_uid: str) -> str:
+    return f"sna-{subnet_uid}"
+
+
+def ufo_subnet_pool_allocation_name(subnet_uid: str) -> str:
+    return f"snpa-{subnet_uid}"
+
+
+def ufo_get(kube, plural: str, namespace: str, name: str) -> dict[str, Any] | None:
+    """A UFO object, or None when it does not exist."""
+    return k8s.get_custom(kube, group=UFO_GROUP, version=UFO_VERSION, plural=plural, namespace=namespace, name=name)
+
+
+def ufo_find_by_name(kube, plural: str, name: str) -> dict[str, Any] | None:
+    """A UFO object by name in any namespace, or None."""
+    from kubernetes import client
+
+    items = client.CustomObjectsApi(kube).list_cluster_custom_object(
+        group=UFO_GROUP, version=UFO_VERSION, plural=plural, field_selector=f"metadata.name={name}"
+    ).get("items", [])
+    return items[0] if items else None
+
+
+def await_ufo_ready(
+    kube, plural: str, namespace: str, name: str, *, steps: "Steps | None" = None, timeout: float = SETTLE_TIMEOUT
+) -> dict[str, Any]:
+    """Wait until the UFO object exists and reports ReconcileReady=True for its
+    current generation; returns it."""
+
+    def _ready():
+        cr = ufo_get(kube, plural, namespace, name)
+        return cr if cr is not None and k8s.reconcile_ready(cr) else None
+
+    return wait.await_predicate(
+        _ready, timeout=timeout, interval=5, desc=f"UFO {plural}/{name} ReconcileReady", steps=steps, log_every=4
+    )
+
+
+def await_ufo_gone(
+    kube, plural: str, name: str, *, namespace: str | None = None, steps: "Steps | None" = None,
+    timeout: float = GONE_TIMEOUT,
+) -> None:
+    """Wait until the UFO object no longer exists (any namespace when
+    ``namespace`` is None)."""
+
+    def _gone():
+        cr = ufo_get(kube, plural, namespace, name) if namespace else ufo_find_by_name(kube, plural, name)
+        return True if cr is None else None
+
+    wait.await_predicate(_gone, timeout=timeout, interval=5, desc=f"UFO {plural}/{name} gone", steps=steps, log_every=4)
+
+
+def ufo_generation(cr: dict[str, Any]) -> int | None:
+    return (cr.get("metadata") or {}).get("generation")
