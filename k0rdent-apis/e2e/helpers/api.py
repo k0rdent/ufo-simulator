@@ -109,6 +109,10 @@ def list_items(
         "peerings",
         "networkSchemaTemplates",
         "networkAttachmentTemplates",
+        "networks",
+        "subnets",
+        "networkAttachments",
+        "instances",
     ):
         if key in body and isinstance(body[key], list):
             return body[key]
