@@ -10,8 +10,11 @@ ClusterType's own layout. Then:
 
   * the group is ``active``, its pool echoes the link, and it owns no VPC of its
     own (its nodes sit in the tenant VPC);
-  * each instance runs with an address from the tenant subnet (not the
-    gateway's), as NICo reports the host's interfaces;
+  * each instance runs, and the fabric puts its NIC on the tenant objects: the
+    group's NetworkBundle connects the NIC to the tenant network's UFO Network,
+    and each machine's NicoNetworkConfig names the NICo VPC behind the tenant
+    VPC and the NICo VPC prefix behind the tenant subnet (whose prefix is the
+    subnet's CIDR); the bundles and configs go with the group;
   * the subnet, the network, the attachment and the VPC each refuse deletion
     while the group holds them (``409 CONFLICT_IN_USE``);
   * teardown, one object at a time: instance group, attachment, subnet,
@@ -33,19 +36,22 @@ creates no tenant VPCs, or cannot yet link an attachment from an instance group;
 the pool's layout cannot be mapped onto one tenant network; no usable address
 pool; no free server of the pool's machine type.
 
-MOCK BOUNDARY: the address assertion reads the interfaces NICo reports for each
-instance, so MOCK_MODE must be off (``lab-inject.sh mock off``).
+MOCK BOUNDARY: the wiring assertions read UFO and NICo objects, so MOCK_MODE
+must be off (``lab-inject.sh mock off``). The address NICo reports for an
+instance is logged, not asserted: a simulated NICo hands out addresses from a
+range of its own rather than from the VPC prefix.
 """
 
 from __future__ import annotations
 
 import ipaddress
+import os
 from typing import Any
 
 import pytest
 
 from conftest import auth_configured, ensure_global_prereqs, load_scenario_template
-from helpers import api, secgroups, wait
+from helpers import api, k8s, secgroups, wait
 from helpers import tenant_networks as tn
 from helpers.names import resource_id, stamp_id
 from helpers.steps import Steps
@@ -92,13 +98,30 @@ def _ethernet_addresses(instance: dict[str, Any]) -> list[str]:
     ]
 
 
-def _host_address_in(addr: str, cidr, gateway) -> bool:
-    """``addr`` (bare or with a prefix) is a host address of ``cidr``, not its gateway."""
-    try:
-        ip = ipaddress.ip_interface(addr).ip
-    except ValueError:
-        return False
-    return ip in cidr and ip != gateway
+_NICO_GROUP = "nico.mirantis.com"
+_NICO_VERSION = "v1alpha1"
+
+
+def _group_bundles(kube, ns: str, ig_uid: str) -> list[dict[str, Any]]:
+    """The UFO NetworkBundles of an instance group: nb-<group uid>-<pool>."""
+    items = k8s.list_custom(kube, group=tn.UFO_GROUP, version=tn.UFO_VERSION, plural="networkbundles", namespace=ns)
+    return [b for b in items.get("items", []) if b["metadata"]["name"].startswith(f"nb-{ig_uid}-")]
+
+
+def _nico_vpc_id(kube, ns: str, vpc_cr: str) -> str | None:
+    """The NICo id of the VPC behind a UFO Vpc: the NICo VPC CR <ns>-<vpc>."""
+    cr = k8s.get_custom(kube, group=_NICO_GROUP, version=_NICO_VERSION, plural="vpcs", namespace=ns, name=f"{ns}-{vpc_cr}")
+    return ((cr or {}).get("status") or {}).get("id")
+
+
+def _nico_vpc_prefix(kube, ns: str, subnet_cr: str) -> dict[str, Any] | None:
+    """The NICo VPC prefix a UFO Subnet owns."""
+    items = k8s.list_custom(kube, group=_NICO_GROUP, version=_NICO_VERSION, plural="vpcprefixes", namespace=ns)
+    for item in items.get("items", []):
+        for ref in (item.get("metadata") or {}).get("ownerReferences") or []:
+            if ref.get("kind") == "Subnet" and ref.get("name") == subnet_cr:
+                return item
+    return None
 
 
 def test_instance_group_on_tenant_network(session, api_base, region, project, run_id, request):
@@ -247,7 +270,7 @@ def test_instance_group_on_tenant_network(session, api_base, region, project, ru
         if resp.status_code in (200, 201):
             teardown.add(net_url, f"network {net_id}")
         assert resp.status_code == 201, f"{resp.status_code}: {resp.text[:500]}"
-        tn.await_active(session, net_url, f"network {net_id}", steps=log)
+        network = tn.await_active(session, net_url, f"network {net_id}", steps=log)
 
         log.step(f"POST subnet {sn_id}: /{prefix_length} from {addr_pool['id']}, wait active")
         resp = session.post(
@@ -340,42 +363,86 @@ def test_instance_group_on_tenant_network(session, api_base, region, project, ru
         )
         log.ok()
 
-        log.step(f"each of {size} instance(s) runs with an address in {cidr}")
+        log.step(f"each of {size} instance(s) runs")
         seen: list[dict[str, Any]] = []
 
-        def _instances_on_subnet():
+        def _instances_running():
             items = api.list_items(
                 session, instances_url, params={"instanceGroupUuid": ig_uid, "limit": 200}
             )
             seen[:] = items
-            if len(items) != size:
+            if len(items) != size or any(inst.get("state") != "running" for inst in items):
                 return None
-            for inst in items:
-                if inst.get("state") != "running":
-                    return None
-                if not any(_host_address_in(a, cidr, gateway) for a in _ethernet_addresses(inst)):
-                    return None
             return items
 
         try:
             running = wait.await_predicate(
-                _instances_on_subnet,
+                _instances_running,
                 timeout=_INSTANCE_TIMEOUT,
                 interval=_IG_INTERVAL,
-                desc=f"{size} instance(s) running with an address in {cidr}",
+                desc=f"{size} instance(s) running",
                 steps=log,
                 log_every=2,
             )
         except AssertionError:
-            report = "; ".join(
-                f"{i.get('id')} state={i.get('state')!r} ethernet={_ethernet_addresses(i)}" for i in seen
-            )
+            report = "; ".join(f"{i.get('id')} state={i.get('state')!r}" for i in seen)
             raise AssertionError(
-                f"instances of {ig_id} did not all run with an address in {cidr} "
-                f"(gateway {gateway}) within {_INSTANCE_TIMEOUT}s: {report or 'none listed'}"
+                f"instances of {ig_id} did not all run within {_INSTANCE_TIMEOUT}s: {report or 'none listed'}"
             ) from None
         for inst in running:
-            log.info(f"instance {inst.get('id')} on {inst.get('serverSlug')}: {_ethernet_addresses(inst)}")
+            log.info(
+                f"instance {inst.get('id')} on {inst.get('serverSlug')}: NICo reports {_ethernet_addresses(inst)} "
+                f"(logged only; a simulated NICo uses a range of its own)"
+            )
+        log.ok()
+
+        log.step(f"the fabric puts each NIC on {net_id} in {vpc_id}, on the VPC prefix of {sn_id} ({cidr})")
+        kube = k8s.api_client(os.environ.get("KUBECONFIG"))
+        ns = k8s.project_namespace(project)
+        vpc_cr = api.get_json(session, vpc_url).get("ufoCrName")
+        net_cr = tn.ufo_network_name(network["uid"])
+        subnet_cr = tn.ufo_subnet_name(subnet["uid"])
+
+        bundles = _group_bundles(kube, ns, ig_uid)
+        assert bundles, f"no NetworkBundle nb-{ig_uid}-* in {ns}"
+        for bundle in bundles:
+            ethernets = ((bundle.get("spec") or {}).get("networkv2") or {}).get("ethernets") or {}
+            nets = {(e.get("connectToNetwork") or {}).get("name") for e in ethernets.values() if e.get("connectToNetwork")}
+            assert nets == {net_cr}, (
+                f"NetworkBundle {bundle['metadata']['name']} connects {sorted(n for n in nets if n)}, want only {net_cr}"
+            )
+        nico_vpc_id = _nico_vpc_id(kube, ns, vpc_cr)
+        assert nico_vpc_id, f"the NICo VPC {ns}-{vpc_cr} behind {vpc_id} has no id"
+        prefix = _nico_vpc_prefix(kube, ns, subnet_cr)
+        assert prefix is not None, f"no NICo VPC prefix owned by {subnet_cr}"
+        prefix_status = prefix.get("status") or {}
+        assert prefix_status.get("prefix") == str(cidr), (
+            f"NICo VPC prefix {prefix['metadata']['name']} is {prefix_status.get('prefix')!r}, want {cidr}"
+        )
+        configs = [
+            cfg
+            for bundle in bundles
+            for cfg in k8s.list_ufo_nico_network_configs(
+                kube, ns, label_selector=f"{k8s.LABEL_NETWORK_BUNDLE}={bundle['metadata']['name']}"
+            )
+        ]
+        assert len(configs) == size, f"{len(configs)} NicoNetworkConfig(s) for {ig_id}, want {size}"
+        for cfg in configs:
+            spec = cfg.get("spec") or {}
+            assert spec.get("vpcId") == nico_vpc_id, (
+                f"NicoNetworkConfig {cfg['metadata']['name']} vpcId={spec.get('vpcId')!r}, want {nico_vpc_id} ({vpc_id})"
+            )
+            physical = [i for i in spec.get("interfaces") or [] if i.get("isPhysical")]
+            assert physical, f"NicoNetworkConfig {cfg['metadata']['name']} has no physical interface"
+            for iface in physical:
+                assert iface.get("vpcPrefixId") == prefix_status.get("id"), (
+                    f"NicoNetworkConfig {cfg['metadata']['name']} interface vpcPrefixId={iface.get('vpcPrefixId')!r}, "
+                    f"want {prefix_status.get('id')} ({sn_id} {cidr})"
+                )
+        log.ok(
+            f"{len(bundles)} bundle(s) on {net_cr}; {len(configs)} config(s) on NICo VPC {nico_vpc_id}, "
+            f"VPC prefix {prefix_status.get('id')} {cidr}"
+        )
 
         log.step("deletes refused while the group holds them (409 CONFLICT_IN_USE)")
         tn.assert_delete_refused_in_use(session, sn_url, f"subnet {sn_id}")
@@ -399,6 +466,22 @@ def test_instance_group_on_tenant_network(session, api_base, region, project, ru
             steps=log,
             log_every=2,
         )
+        log.step("the group's NetworkBundles and NicoNetworkConfigs are gone")
+        bundle_names = [b["metadata"]["name"] for b in bundles]
+        wait.await_predicate(
+            lambda: True
+            if not _group_bundles(kube, ns, ig_uid)
+            and not any(
+                k8s.list_ufo_nico_network_configs(kube, ns, label_selector=f"{k8s.LABEL_NETWORK_BUNDLE}={name}")
+                for name in bundle_names
+            )
+            else None,
+            timeout=tn.GONE_TIMEOUT,
+            interval=10,
+            desc=f"bundles {bundle_names} and their NicoNetworkConfigs gone",
+            steps=log,
+        )
+        log.ok()
 
         for url, what in (
             (att_url, f"network attachment {att_id}"),
