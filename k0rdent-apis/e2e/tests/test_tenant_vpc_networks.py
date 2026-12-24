@@ -14,7 +14,12 @@ this file checks what only a lab can:
     with the pool's last usable address as its gateway;
   * the VPC's default security group follows its subnets: created with the
     first, seeded from the prefix the UFO Subnet reports (which must be the
-    API's CIDR), and gone with the last, which is what lets the VPC be deleted.
+    API's CIDR), rewritten when a second subnet comes and goes, and gone with
+    the last, which is what lets the VPC be deleted;
+  * every API object has its UFO objects behind it, created with it and gone
+    with it: the Vpc, the Network in it, the SubnetAllocation, Subnet and
+    SubnetPoolAllocation of each subnet, and the default SecurityGroup. A
+    metadata PATCH leaves them untouched (their generation does not move).
 
 Ids are unique per run (``{test}-{kind}-{run_id}``). Teardown runs in a
 ``finally``, child first and tolerant of 404, so a failed step still cleans up.
@@ -66,6 +71,76 @@ def _ids(items: list[dict[str, Any]]) -> list[str]:
     return [item.get("id") for item in items]
 
 
+def ufo_get_vpc_networks(kube, ns: str, vpc_cr: str) -> list[str]:
+    """Names of the UFO Networks in ``ns`` whose spec.vpc is ``vpc_cr``."""
+    items = k8s.list_custom(kube, group=tn.UFO_GROUP, version=tn.UFO_VERSION, plural="networks", namespace=ns)
+    return sorted(
+        item["metadata"]["name"] for item in items.get("items", []) if (item.get("spec") or {}).get("vpc") == vpc_cr
+    )
+
+
+def assert_ufo_subnet_objects(kube, ns: str, subnet: dict[str, Any], cidr, vpc_cr: str, net_cr: str, log: Steps) -> None:
+    """The UFO objects of an active tenant subnet: its SubnetAllocation and the
+    Subnet it created (both naming the VPC and Network), and the
+    SubnetPoolAllocation that carved the CIDR from the address pool."""
+    uid = subnet["uid"]
+    sna = tn.await_ufo_ready(kube, "subnetallocations", ns, tn.ufo_subnet_allocation_name(uid), steps=log)
+    sna_spec = sna.get("spec") or {}
+    assert sna_spec.get("vpc") == vpc_cr and sna_spec.get("network") == net_cr, sna_spec
+    assert sna_spec.get("subnet") == tn.ufo_subnet_name(uid), sna_spec
+    assert int(sna_spec.get("prefix_length") or 0) == cidr.prefixlen, sna_spec
+
+    sn = tn.await_ufo_ready(kube, "subnets", ns, tn.ufo_subnet_name(uid), steps=log)
+    sn_spec = sn.get("spec") or {}
+    assert sn_spec.get("cidr") == str(cidr), f"UFO Subnet cidr {sn_spec.get('cidr')!r}, want the API's {cidr}"
+    assert sn_spec.get("vpc") == vpc_cr and sn_spec.get("network") == net_cr, sn_spec
+
+    snpa = wait.await_predicate(
+        lambda: tn.ufo_find_by_name(kube, "subnetpoolallocations", tn.ufo_subnet_pool_allocation_name(uid)),
+        timeout=120, interval=5, desc=f"UFO SubnetPoolAllocation of {subnet['id']}", steps=log,
+    )
+    allocated = (snpa.get("status") or {}).get("allocatedCIDR")
+    assert allocated and cidr.subnet_of(ipaddress.ip_network(allocated)), (
+        f"SubnetPoolAllocation {snpa['metadata']['name']} allocated {allocated!r}, which does not hold {cidr}"
+    )
+    log.info(
+        f"{sna['metadata']['name']} → {sn['metadata']['name']} cidr={sn_spec.get('cidr')}; "
+        f"{snpa['metadata']['namespace']}/{snpa['metadata']['name']} allocated={allocated}"
+    )
+
+
+def await_ufo_subnet_objects_gone(kube, ns: str, subnet_uid: str, log: Steps) -> None:
+    tn.await_ufo_gone(kube, "subnets", tn.ufo_subnet_name(subnet_uid), namespace=ns, steps=log)
+    tn.await_ufo_gone(kube, "subnetallocations", tn.ufo_subnet_allocation_name(subnet_uid), namespace=ns, steps=log)
+    tn.await_ufo_gone(kube, "subnetpoolallocations", tn.ufo_subnet_pool_allocation_name(subnet_uid), steps=log)
+
+
+def await_default_sg_cr_matches(
+    session, sg_collection: str, kube, ns: str, sg_id: str, log: Steps, *, want_prefixes: list[str] | None = None
+) -> None:
+    """Wait until the default group's UFO SecurityGroup carries exactly the
+    group's API rules — and, with ``want_prefixes``, until those rules are the
+    mesh over exactly these prefixes."""
+
+    def _matches():
+        sg = secgroups.await_sg_active(session, sg_collection, sg_id)
+        api_fps = secgroups.api_rule_fingerprints(sg)
+        if want_prefixes is not None:
+            want = secgroups.expected_default_vpc_rules(want_prefixes)
+            want_fps = {secgroups.rule_fingerprint(r, direction=d) for d in ("ingress", "egress") for r in want[d]}
+            if api_fps != want_fps:
+                return None
+        cr = tn.ufo_get(kube, "securitygroups", ns, k8s.ufo_security_group_name(sg["uid"]))
+        if cr is None or secgroups.ufo_cr_rule_fingerprints(cr) != api_fps:
+            return None
+        return True
+
+    wait.await_predicate(
+        _matches, timeout=tn.SETTLE_TIMEOUT, interval=5,
+        desc=f"UFO SecurityGroup of {sg_id} carries exactly its rules", steps=log, log_every=4,
+    )
+
+
 def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_id, request):
     """VPC -> l3vpn network -> pooled subnet: create, read, list, update, the
     refusals, delete refused while a child exists, then teardown to 404."""
@@ -75,7 +150,7 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
     def rid(kind: str) -> str:
         return resource_id(request.node.name, kind, run_id=run_id)
 
-    vpc_id, net_id, net2_id, sn_id = rid("vpc"), rid("net"), rid("net2"), rid("sn")
+    vpc_id, net_id, net2_id, sn_id, sn2_id = rid("vpc"), rid("net"), rid("net2"), rid("sn"), rid("sn2")
     vpcs = api.region_url(api_base, region, tn.VPCS, project)
     networks = api.region_url(api_base, region, tn.NETWORKS, project)
     sg_collection = api.region_url(api_base, region, tn.SECURITY_GROUPS, project)
@@ -84,6 +159,9 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
     net2_url = f"{networks}/{net2_id}"
     subnets = f"{net_url}/subnets"
     sn_url = f"{subnets}/{sn_id}"
+    sn2_url = f"{subnets}/{sn2_id}"
+    kube = k8s.api_client(os.environ.get("KUBECONFIG"))
+    ns = k8s.project_namespace(project)
 
     log.step("ensure global prereqs (address pools; never deleted) and pick the routable pool")
     ensure_global_prereqs(session, api_base, region)
@@ -107,6 +185,7 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
         (vpc_url, f"vpc {vpc_id}"),
         (net_url, f"network {net_id}"),
         (sn_url, f"subnet {sn_id}"),
+        (sn2_url, f"subnet {sn2_id}"),
         (net2_url, f"network {net2_id}"),
     ):
         leftovers.add(url, what)
@@ -152,6 +231,12 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
         vpc = tn.await_active(session, vpc_url, f"vpc {vpc_id}", steps=log)
         assert vpc.get("uid") == created["uid"] and not vpc.get("stateReason"), vpc
 
+        log.step(f"UFO Vpc {created['ufoCrName']} in {ns}: ReconcileReady, backend nico")
+        ufo_vpc = tn.await_ufo_ready(kube, "vpcs", ns, created["ufoCrName"], steps=log)
+        assert (ufo_vpc.get("spec") or {}).get("backend") == "nico", ufo_vpc.get("spec")
+        vpc_generation = tn.ufo_generation(ufo_vpc)
+        log.ok(f"generation={vpc_generation}")
+
         log.step(f"GET VPC {vpc_id}; listed under {tn.VPCS}")
         got = api.get_json(session, vpc_url)
         assert got.get("state") == "active" and not got.get("ownerKind"), got
@@ -172,6 +257,11 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
         cleared = resp.json()
         assert not cleared.get("description"), f"an empty description must clear it: {cleared.get('description')!r}"
         assert cleared.get("displayName") == f"e2e {vpc_id} renamed", "a field left out keeps its value"
+        ufo_vpc = tn.ufo_get(kube, "vpcs", ns, created["ufoCrName"])
+        assert ufo_vpc is not None and tn.ufo_generation(ufo_vpc) == vpc_generation, (
+            f"a metadata PATCH must not touch the UFO Vpc: generation {tn.ufo_generation(ufo_vpc or {})}, "
+            f"want {vpc_generation}"
+        )
         log.ok()
 
         # -------------------------------------------------------------- network
@@ -186,6 +276,21 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
             f"network vpc={net.get('vpc')!r}, want the VPC's fabric name {created['ufoCrName']!r}"
         )
         tn.await_active(session, net_url, f"network {net_id}", steps=log)
+        ufo_net_name = tn.ufo_network_name(net["uid"])
+
+        log.step(f"UFO Network {ufo_net_name}: ReconcileReady, l3vpn in {created['ufoCrName']}")
+        ufo_net = tn.await_ufo_ready(kube, "networks", ns, ufo_net_name, steps=log)
+        ufo_net_spec = ufo_net.get("spec") or {}
+        assert ufo_net_spec.get("vpc") == created["ufoCrName"], ufo_net_spec
+        assert ufo_net_spec.get("type") == "l3vpn", ufo_net_spec
+        assert ufo_get_vpc_networks(kube, ns, created["ufoCrName"]) == [ufo_net_name], (
+            "the network create applies exactly one UFO Network in the VPC, and no Vpc of its own"
+        )
+        assert tn.ufo_get(kube, "vpcs", ns, f"vpc-{net['uid']}") is None, (
+            "a network in a tenant VPC must not apply a Vpc of its own"
+        )
+        net_generation = tn.ufo_generation(ufo_net)
+        log.ok(f"generation={net_generation}")
 
         log.step(f"GET {tn.NETWORKS}?vpc={vpc_id} lists exactly {net_id}")
         listed = api.list_items(session, networks, params={**_ALL, "vpc": vpc_id})
@@ -196,6 +301,10 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
         resp = session.patch(net_url, json={"displayName": f"e2e {net_id} renamed"}, timeout=60)
         assert resp.status_code == 200, f"{resp.status_code}: {resp.text[:500]}"
         assert resp.json().get("displayName") == f"e2e {net_id} renamed", resp.json()
+        ufo_net = tn.ufo_get(kube, "networks", ns, ufo_net_name)
+        assert ufo_net is not None and tn.ufo_generation(ufo_net) == net_generation, (
+            "a metadata PATCH must not touch the UFO Network"
+        )
         log.ok()
 
         log.step("network creates the nico fabric does not apply are refused and write nothing")
@@ -208,6 +317,9 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
         for what, body in refusals:
             resp = tn.assert_create_refused(session, networks, body, f"network with {what}", teardown=teardown)
             log.info(f"{what}: {resp.status_code} {tn.error_reason(resp)}")
+        assert ufo_get_vpc_networks(kube, ns, created["ufoCrName"]) == [ufo_net_name], (
+            "a refused network create must apply no UFO Network"
+        )
         log.ok()
 
         log.step(f"DELETE VPC {vpc_id} refused while {net_id} is in it (409 CONFLICT_IN_USE)")
@@ -245,6 +357,10 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
         )
         log.ok(f"cidr={cidr} gateway={gateway}")
 
+        log.step(f"UFO objects of subnet {sn_id}: SubnetAllocation, Subnet with {cidr}, SubnetPoolAllocation")
+        assert_ufo_subnet_objects(kube, ns, subnet, cidr, created["ufoCrName"], ufo_net_name, log)
+        log.ok()
+
         log.step(f"GET subnet {sn_id}; listed under {net_id}")
         assert api.get_json(session, sn_url).get("cidr") == str(cidr)
         assert sn_id in _ids(api.list_items(session, subnets, params=_ALL)), f"{sn_id} missing under {net_id}"
@@ -260,7 +376,35 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
         )
         default_sg = secgroups.assert_vpc_default_security_group(session, sg_collection, kube, ns, vpc, log=log)
         assert default_sg is not None, f"vpc {vpc_id} has a subnet but no default group"
-        log.ok(f"default group {default_sg['id']}")
+        sg_cr_name = k8s.ufo_security_group_name(default_sg["uid"])
+        await_default_sg_cr_matches(session, sg_collection, kube, ns, default_sg["id"], log)
+        log.ok(f"default group {default_sg['id']} (UFO SecurityGroup {sg_cr_name})")
+
+        log.step(f"a second subnet {sn2_id} on {net_id}: its UFO objects, and the default group's CR admits both prefixes")
+        resp = session.post(subnets, json={**sn_body, "id": sn2_id}, timeout=60)
+        if resp.status_code in (200, 201):
+            teardown.add(sn2_url, f"subnet {sn2_id}")
+        assert resp.status_code == 201, f"{resp.status_code}: {resp.text[:500]}"
+        subnet2 = tn.await_active(session, sn2_url, f"subnet {sn2_id}", steps=log)
+        cidr2 = ipaddress.ip_network(subnet2.get("cidr") or "")
+        assert cidr2 != cidr and not cidr2.overlaps(cidr), f"{cidr2} overlaps {cidr}"
+        assert_ufo_subnet_objects(kube, ns, subnet2, cidr2, created["ufoCrName"], ufo_net_name, log)
+        vpc = api.get_json(session, vpc_url)
+        assert secgroups.vpc_subnet_prefixes(kube, ns, vpc) == sorted([str(cidr), str(cidr2)])
+        assert list(vpc.get("securityGroups") or []) == [default_sg["id"]], "the same default group, rewritten"
+        secgroups.assert_vpc_default_security_group(session, sg_collection, kube, ns, vpc, log=log)
+        await_default_sg_cr_matches(session, sg_collection, kube, ns, default_sg["id"], log)
+        log.ok(f"cidr={cidr2}; {sg_cr_name} admits both")
+
+        log.step(f"DELETE subnet {sn2_id}: its UFO objects go, and the default group's CR shrinks back to {cidr}")
+        status = tn.delete_and_await_gone(session, sn2_url, f"subnet {sn2_id}", steps=log)
+        assert status == 204, status
+        await_ufo_subnet_objects_gone(kube, ns, subnet2["uid"], log)
+        await_default_sg_cr_matches(session, sg_collection, kube, ns, default_sg["id"], log, want_prefixes=[str(cidr)])
+        assert tn.ufo_get(kube, "subnets", ns, tn.ufo_subnet_name(subnet["uid"])) is not None, (
+            f"deleting {sn2_id} must leave {sn_id}'s UFO Subnet"
+        )
+        log.ok()
 
         log.step("a subnet create that carries a cidr is refused and writes nothing")
         resp = tn.assert_create_refused(
@@ -278,6 +422,7 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
         if resp.status_code in (200, 201):
             teardown.add(net2_url, f"network {net2_id}")
         assert resp.status_code == 201, f"{resp.status_code}: {resp.text[:500]}"
+        ufo_net2_name = tn.ufo_network_name(resp.json()["uid"])
         tn.await_active(session, net2_url, f"network {net2_id}", steps=log)
         dup_url = f"{net2_url}/subnets/{sn_id}"
         resp = session.post(f"{net2_url}/subnets", json=sn_body, timeout=60)
@@ -290,12 +435,14 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
         assert api.get(session, dup_url).status_code == 404, "a refused create must leave no subnet"
         status = tn.delete_and_await_gone(session, net2_url, f"network {net2_id}", steps=log)
         assert status == 204, status
+        tn.await_ufo_gone(kube, "networks", ufo_net2_name, namespace=ns, steps=log)
         log.ok()
 
         # ------------------------------------------------------------- teardown
-        log.step(f"DELETE subnet {sn_id}")
+        log.step(f"DELETE subnet {sn_id}; its UFO objects go")
         status = tn.delete_and_await_gone(session, sn_url, f"subnet {sn_id}", steps=log)
         assert status == 204, status
+        await_ufo_subnet_objects_gone(kube, ns, subnet["uid"], log)
         log.ok()
 
         log.step(f"the default group {default_sg['id']} goes with the VPC's last subnet")
@@ -311,15 +458,24 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
             session, f"{sg_collection}/{default_sg['id']}",
             f"default security group {default_sg['id']}", steps=log,
         )
+        tn.await_ufo_gone(kube, "securitygroups", sg_cr_name, namespace=ns, steps=log)
+        assert tn.ufo_get(kube, "vpcs", ns, created["ufoCrName"]) is not None, (
+            "the VPC's last subnet takes the default group, not the VPC"
+        )
 
-        log.step(f"DELETE network {net_id}")
+        log.step(f"DELETE network {net_id}; its UFO Network goes, the Vpc stays")
         status = tn.delete_and_await_gone(session, net_url, f"network {net_id}", steps=log)
         assert status == 204, status
+        tn.await_ufo_gone(kube, "networks", ufo_net_name, namespace=ns, steps=log)
+        assert tn.ufo_get(kube, "vpcs", ns, created["ufoCrName"]) is not None, (
+            "deleting the VPC's last network must not delete the VPC"
+        )
         log.ok()
 
-        log.step(f"DELETE VPC {vpc_id}, then 404")
+        log.step(f"DELETE VPC {vpc_id}, then 404; its UFO Vpc goes")
         status = tn.delete_and_await_gone(session, vpc_url, f"vpc {vpc_id}", steps=log)
         assert status == 204, status
+        tn.await_ufo_gone(kube, "vpcs", created["ufoCrName"], namespace=ns, steps=log)
         log.ok()
         log.done()
     finally:
