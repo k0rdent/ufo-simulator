@@ -61,12 +61,15 @@ pytest tests/test_instance_group.py -s
 pytest tests/test_instance_group_security_groups.py -s
 pytest tests/test_vpc_peering_intra_project.py -s
 pytest tests/test_vpc_peering_inter_project.py -s
+pytest tests/test_tenant_vpc_networks.py -s             # minutes; creates no machine
+pytest tests/test_instance_group_tenant_networks.py -s  # one nico-lab server
 
 # By marker
 pytest -m hcp -s
 pytest -m bmaas -s
 pytest -m templates -s                    # network schema / attachment templates
 pytest -m hostcfg -s                       # ClusterType host_agent + networkOperatorProfile
+pytest -m tenantvpc -s                     # tenant VPCs, networks, subnets, project attachments
 
 # VPC peering — needs MOCK_MODE off and two free nico-lab servers.
 # Both tests carry `peering`; only the same-project one carries `smoke`.
@@ -76,7 +79,8 @@ pytest -m crossorg -s                     # cross-org only
 ```
 
 `-s` shows print/log output; default per-test timeout is 1800s (`pytest.ini`),
-raised to 3600s by a `timeout` marker on the peering and verity EW tests. It is
+raised to 3600s by a `timeout` marker on the peering, verity EW and
+tenant-network instance-group tests. It is
 wall-clock, so `E2E_DEMO_MODE` confirmation pauses count against it — add
 `--timeout=0` for a demo run.
 
@@ -171,6 +175,8 @@ Resource ids for clusters, instance groups, and security groups are
 | `test_security_groups_effective.py` | `smoke` | `security-groups-effective` negatives (422 on missing/unknown `objectKind`/`objectId`, 404 on an unknown or cross-kind id) and the `vpc` arm against a materialized VPC. Creates nothing, needs no cluster — run it first to confirm Kong routes the path |
 | `test_vpc_peering_intra_project.py` | `smoke`, `peering` | Cluster + IG in one project (provisioned concurrently); peer their nico VPCs both ways; assert the UFO `VpcPeering` CRs, that one side alone programs nothing, and that the mutual pair collapses onto exactly one NICo `VPCPeering`. Then both teardown rounds (below) |
 | `test_vpc_peering_inter_project.py` | `peering`, `crossorg` | The same scenario across two orgs — cluster in `kind-main` (org `kind`) ↔ IG in `acme-main` (org `acme`); additionally asserts `spec.remote.namespace` and that neither side is listed under the other's VPC |
+| `test_tenant_vpc_networks.py` | `smoke`, `tenantvpc` | **KNF-690; creates no machine; minutes.** A VPC of the project's own (`creating` → `active`, no `ownerKind`, backend `nico`), get/list, PATCH (empty description clears); an `l3vpn` network in it (`vpcId`, `?vpc=` filter, PATCH) and the network refusals (no `vpcId`, `l2vpn`, `mtu`, unknown `vpcId`: 400/422, nothing written); a subnet from the routable `global-public` pool with `allocateGateway` (CIDR inside the pool, gateway = last usable address), get/list, a body with `cidr` refused, the same subnet id on a second network refused (409 `CONFLICT_DUPLICATE`); the VPC's default security group seeded from the UFO Subnet's CIDR, and gone with the last subnet; VPC delete refused while it has a network and network delete while it has a subnet (409 `CONFLICT_IN_USE`); teardown subnet → network → VPC to 404. See [Tenant VPCs](#tenant-vpcs-networks-and-project-attachments) |
+| `test_instance_group_tenant_networks.py` | `smoke`, `bmaas`, `tenantvpc` | **KNF-690.** VPC → `l3vpn` network → subnet → project network attachment (the lab pool's NIC layout moved onto the tenant network) → instance group on `nico-hcp` whose pool links the attachment; asserts the group is `active`, echoes the link and owns no VPC, each instance runs with an address from the subnet, and subnet, network, attachment and VPC deletes are refused while in use (409 `CONFLICT_IN_USE`); teardown IG → attachment → subnet → network → VPC. Skips until the deployment serves project attachments |
 
 **Every test that deletes a cluster or instance group also asserts its
 materialized networking went with it** (`helpers/materialized_networking.py`):
@@ -334,6 +340,62 @@ A `409 CONFLICT_IN_USE` means something still references it: a live cluster or
 instance group on the type, or another ClusterType or attachment template on
 the template.
 
+### Tenant VPCs, networks and project attachments
+
+The two `tenantvpc` tests cover k0rdent-apis **KNF-690**: a tenant creates a VPC
+of the project's own, `l3vpn` networks in it and subnets carved from a shared
+address pool, one object at a time, and attaches an instance group's nodes to
+them through a project-level network attachment. Each object has its own
+lifecycle: a create returns `201` `creating` and settles `active`, a delete is
+refused with `409 CONFLICT_IN_USE` while something holds the object, and
+nothing cascades. Both tests therefore tear down child first, each delete
+waiting for the `404` before the next, in a `finally` that tolerates `404` (a
+failed step still cleans up). Shared code is in `helpers/tenant_networks.py`.
+
+Both need:
+
+- A k0rdent-apis build with tenant VPC create. On an older build `POST
+  …/networking/vpcs` is a 404/405 and the test **skips**.
+- **`MOCK_MODE` off.** The CRUD test reads the UFO Subnet behind the subnet to
+  check the VPC's default security group (as the security-group tests do); the
+  instance-group test reads the addresses NICo reports for each instance.
+
+`test_tenant_vpc_networks.py` creates no machine and takes minutes. Its subnet
+comes from `global-public`, the routable pool the suite ensures, because
+`gateway` is set only from a routable pool; it takes the pool's smallest block
+(`maxPrefixLength`, /28).
+
+`test_instance_group_tenant_networks.py` additionally needs:
+
+- **Project network attachments** served by the deployment (`GET
+  …/networking/network-attachments`), and instance groups that can link one
+  without `networkSchemaRef`. Until then it **skips**: before creating anything
+  when the route is a 404/405, or after the VPC, network, subnet and attachment
+  (which its teardown removes) when the instance-group create is refused with a
+  422 naming `networkSchemaRef`.
+- **One available `nico-lab` server.** It reads
+  `…/infrastructure/servers?machineTypeName=nico-lab&status=available` and
+  skips when fewer are free than the group's size; when the inventory cannot be
+  read it goes ahead.
+- As long as `test_instance_group.py`, plus a few minutes for the tenant
+  objects; its `timeout` marker allows 3600s.
+
+What it takes from the lab is discovered, not configured. The ClusterType, node
+pool and size come from `instance_group/instance-group.yaml` (`nico-hcp`, pool
+`default`, size 1). GET on that ClusterType gives the pool's machine type and its
+resolved NIC layout (from the `nico-lab` attachment template: `enp1s0`, DHCP, on
+`net-nico`); the project attachment is that layout with `connectToNetwork.name`
+set to the tenant network's id and any subnet reference set to the tenant
+subnet's id. The subnet copies the address pool and prefix length of the
+schema's subnet on that network (`sub-nico`: `global-default`, /27). It skips
+when the layout spans more than one network, the network is not `evpn`/`l3vpn`,
+or the pool is not `active` or has no free block of that length.
+
+The attachment names the tenant network and subnet by id, and the layout
+grammar caps such an id at 26 characters, so those two ids are
+`igtn-net-<run_id>` and `igtn-sn-<run_id>` rather than the usual
+`{test}-{kind}-{run_id}`.
+
 ---
 
 ## Layout
@@ -351,6 +413,7 @@ e2e/
     materialized_networking.py  # snapshot an owner's VPCs + UFO objects; assert gone after delete
     host_network_config.py      # ClusterType host_agent / networkOperatorProfile: expectations from the YAML, NetworkBundle + NetworkOperatorConfig reads
     secgroups.py       # SG lifecycle, one rule vocabulary, effective-read asserts
+    tenant_networks.py # tenant VPC / network / subnet / project attachment lifecycle, child-first teardown
     vpc_peering.py     # shared peering handshake (provision, CR/backend asserts)
     steps.py           # numbered runtime STEP progress (pytest -s)
     wait.py            # await_predicate / await_api_state(s) / await_api_absent(s)
@@ -360,8 +423,10 @@ e2e/
     test_hcp_cluster_security_groups.py
     test_instance_group.py
     test_instance_group_security_groups.py
+    test_instance_group_tenant_networks.py
     test_network_templates.py
     test_security_groups_effective.py
+    test_tenant_vpc_networks.py
     test_vpc_peering_intra_project.py
     test_vpc_peering_inter_project.py
 ```
@@ -427,6 +492,8 @@ single-consumer — edit them with that in mind.
 | Peering create `409` "already peered" | The previous run's row is not tombstoned yet — `uq_vpc_peering_direction` is partial on `deleted_at IS NULL`, so a direction frees only at tombstone, not at the 204 |
 | UFO `VpcPeering` CR never appears | `MOCK_MODE` is on — the workflow returns before `ApplyUFOVpcPeering`. `lab-inject.sh mock off` |
 | Backend `VPCPeering` never appears | Only one side is declared. A one-sided peering programs no fabric by design; both mutual CRs must exist |
+| `tenantvpc` test skipped: "does not create tenant VPCs" / "does not serve project network attachments" | The lab's k0rdent-apis checkout predates that part of KNF-690; rebuild from a checkout carrying it |
+| Tenant VPC DELETE `409 CONFLICT_IN_USE` naming its default security group | The default group goes with the VPC's last subnet, asynchronously; the tests retry the delete until it is gone. If it stays, check the group's delete workflow |
 
 Optional wipe of leftovers in the project namespace:
 
