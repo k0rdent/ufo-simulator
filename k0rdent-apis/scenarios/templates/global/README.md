@@ -24,6 +24,7 @@ node pool. Neither carries `networkSchema` / `networkAttachment` inline.
 | `cluster-type-nico-verity-ew.yaml` | `compute/cluster-types` (BMaaS + Verity E/W; no test deploys it) → same templates as above |
 | `hcp-config-single-replica.yaml` | `compute/hcp-configs` (1 control-plane replica; the seeded ones run 3, more than a single-node lab can place) — only `ensure_hostcfg_prereqs` creates it |
 | `cluster-type-nico-verity-hcp-ew-hostcfg.yaml` | `compute/cluster-types` (`nico-verity-hcp-ew` plus `k8s.networkOperatorProfile`; verity labs only) → `nico-verity-ew` / `nico-lab-verity-ew`, whose `host_agent` it inherits — only `ensure_hostcfg_prereqs` creates it |
+| `cluster-type-nico-standalone.yaml` | `compute/cluster-types` (standalone control plane with a `k8s.controlPlane.vipSubnet`; pools `control-plane` and `workers`) → `nico` / `nico-lab` — only `ensure_standalone_prereqs` creates it, for `test_cluster_tenant_networks` |
 
 `cluster-type-nico-verity-hcp-ew-hostcfg.yaml` is the one place a ClusterType sets
 a network operator profile (applied as the cluster's UFO NetworkOperatorConfig)
@@ -36,7 +37,7 @@ so no other test depends on them, and it must run after `ensure_verity_prereqs`.
 
 Create in dependency order — address pools, schema templates, attachment
 templates, cluster types — with `ensure_global_prereqs` /
-`ensure_verity_prereqs` / `ensure_hostcfg_prereqs` (or `k0r.sh create`); leave in place after the run.
+`ensure_verity_prereqs` / `ensure_hostcfg_prereqs` / `ensure_standalone_prereqs` (or `k0r.sh create`); leave in place after the run.
 
 Network templates cannot change after create (only their `status` moves,
 forward), and cannot be deleted while a ClusterType references them. To change

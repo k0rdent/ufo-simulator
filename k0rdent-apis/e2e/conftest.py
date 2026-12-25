@@ -70,6 +70,16 @@ HOSTCFG_PREREQS: tuple[tuple[str, str], ...] = (
     ("global/cluster-type-nico-verity-hcp-ew-hostcfg.yaml", "compute/cluster-types"),
 )
 
+# The standalone-control-plane ClusterType test_cluster_tenant_networks deploys
+# (k0rdent-apis KNF-692): only a type that defines `k8s.controlPlane.vipSubnet`
+# lets a cluster on project network attachments name its VIP subnet, and a
+# hosted control plane defines none. Kept out of GLOBAL_PREREQS for the same
+# reason as HOSTCFG_PREREQS. It references the `nico` templates, so
+# ensure_global_prereqs has to run first.
+STANDALONE_PREREQS: tuple[tuple[str, str], ...] = (
+    ("global/cluster-type-nico-standalone.yaml", "compute/cluster-types"),
+)
+
 
 def _auth_configured() -> bool:
     """True when API_BASE is set; JWT is minted in-process via helpers.auth."""
@@ -201,6 +211,13 @@ def ensure_hostcfg_prereqs(session, api_base: str, region: str) -> None:
     references the verity schema and attachment templates.
     """
     _ensure_prereqs(session, api_base, region, HOSTCFG_PREREQS)
+
+
+def ensure_standalone_prereqs(session, api_base: str, region: str) -> None:
+    """Create the `nico-standalone` ClusterType (standalone control plane with a
+    VIP subnet). Call ensure_global_prereqs first: it references the `nico`
+    schema and attachment templates."""
+    _ensure_prereqs(session, api_base, region, STANDALONE_PREREQS)
 
 
 def fabric_backend() -> str:
