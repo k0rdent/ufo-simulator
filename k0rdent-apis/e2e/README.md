@@ -61,6 +61,7 @@ pytest tests/test_instance_group.py -s
 pytest tests/test_instance_group_security_groups.py -s
 pytest tests/test_vpc_peering_intra_project.py -s
 pytest tests/test_vpc_peering_inter_project.py -s
+pytest tests/test_vsna_nvlink.py -s                 # about 50 min; not in -m smoke
 
 # By marker
 pytest -m hcp -s
@@ -171,6 +172,7 @@ Resource ids for clusters, instance groups, and security groups are
 | `test_security_groups_effective.py` | `smoke` | `security-groups-effective` negatives (422 on missing/unknown `objectKind`/`objectId`, 404 on an unknown or cross-kind id) and the `vpc` arm against a materialized VPC. Creates nothing, needs no cluster — run it first to confirm Kong routes the path |
 | `test_vpc_peering_intra_project.py` | `smoke`, `peering` | Cluster + IG in one project (provisioned concurrently); peer their nico VPCs both ways; assert the UFO `VpcPeering` CRs, that one side alone programs nothing, and that the mutual pair collapses onto exactly one NICo `VPCPeering`. Then both teardown rounds (below) |
 | `test_vpc_peering_inter_project.py` | `peering`, `crossorg` | The same scenario across two orgs — cluster in `kind-main` (org `kind`) ↔ IG in `acme-main` (org `acme`); additionally asserts `spec.remote.namespace` and that neither side is listed under the other's VPC |
+| `test_vsna_nvlink.py` | `nvlink` | A VM takes 2 of a host's 4 GPUs through a `VirtServerNicAttachment` and keeps them over a restart, another VM takes them over, then they go back to the host; checked in UFO, CAPN and the NICo REST API. See [below](#vms-gpus-over-nvlink) |
 
 **Every test that deletes a cluster or instance group also asserts its
 materialized networking went with it** (`helpers/materialized_networking.py`):
@@ -272,6 +274,20 @@ never replaces an existing object. The ClusterType test therefore creates the
 type only on a lab that lacks it; on any later run it reads the existing one
 back.
 
+### VMs' GPUs over NVLink
+
+`test_vsna_nvlink.py` starts no VM: it writes the `VirtServerNicAttachment` a VM
+provider would. It skips unless UFO has that CRD and every NICo machine has 4
+GPUs; the simulator's mock gives each server 1 today, so a standard lab skips it.
+It also needs a CAPN and a nico-core-mock that report NVLink status, one
+available `nico-lab` server, `MOCK_MODE` off, and a Control Platform open to the
+project's organization with `settings.loadBalancerAddresses` above its default of
+1, which Traefik's Service already uses.
+
+For the takeover it serves a temporary webhook on 127.0.0.1 that holds one UFO
+write open (`helpers/held_update.py`): UFO must not call the second VM `Attached`
+while it is taking the GPUs away. Without that the two overlap for milliseconds.
+
 ### East-west tests are per-backend
 
 The three east-west tests assert on CRs only one fabric backend produces —
@@ -350,8 +366,11 @@ e2e/
     k8s.py             # list/get CRs; find UFO/NICo peering objects by label + owner
     materialized_networking.py  # snapshot an owner's VPCs + UFO objects; assert gone after delete
     host_network_config.py      # ClusterType host_agent / networkOperatorProfile: expectations from the YAML, NetworkBundle + NetworkOperatorConfig reads
+    held_update.py     # hold one update of a CR open with a temporary webhook, to test a race
+    nico.py            # read-only NICo REST: GPUs per machine, an instance's NVLink interfaces
     secgroups.py       # SG lifecycle, one rule vocabulary, effective-read asserts
     vpc_peering.py     # shared peering handshake (provision, CR/backend asserts)
+    vsna.py            # VirtServerNicAttachments and the host's GPU -> partition list in UFO, CAPN and NICo
     steps.py           # numbered runtime STEP progress (pytest -s)
     wait.py            # await_predicate / await_api_state(s) / await_api_absent(s)
   tests/
@@ -364,6 +383,7 @@ e2e/
     test_security_groups_effective.py
     test_vpc_peering_intra_project.py
     test_vpc_peering_inter_project.py
+    test_vsna_nvlink.py
 ```
 
 `helpers/secgroups.py` holds everything both SG scenarios share. Its
@@ -402,6 +422,8 @@ scenarios/templates/
     security-group-*.yaml
   vpc_peering/                         # test_vpc_peering_{intra,inter}_project.py
     peering.yaml
+  vsna_nvlink/                         # test_vsna_nvlink.py
+    cluster.yaml
 ```
 
 The peering tests deliberately reuse the `hcp_cluster` and `instance_group`

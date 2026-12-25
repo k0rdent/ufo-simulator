@@ -1,0 +1,24 @@
+# POST /v1/regions/local/networking/network-schema-templates/nico-nvlink/network-attachment-templates
+#
+# Parent: network-schema-template-nico-nvlink.yaml. nico-lab servers with one
+# DHCP management NIC and all 4 GPUs in the host's own NVLink partition.
+id: nico-lab-nvlink
+displayName: nico-lab management + 4 NVLink GPUs
+machineTypes:
+  - /v1/regions/local/infrastructure/machine-types/nico-lab
+networkAttachment:
+  ethernets:
+    enp1s0:
+      dhcp4: true
+      connectToNetwork:
+        name: net-nico
+  # One per GPU. UFO numbers them by sorted key: nvlink0 is deviceInstance 0.
+  nvlinks:
+    nvlink0:
+      connectToNetwork: nvlink-partition
+    nvlink1:
+      connectToNetwork: nvlink-partition
+    nvlink2:
+      connectToNetwork: nvlink-partition
+    nvlink3:
+      connectToNetwork: nvlink-partition

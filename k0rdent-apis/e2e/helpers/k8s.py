@@ -64,6 +64,34 @@ def get_custom(
         raise
 
 
+def create_custom(
+    api: client.ApiClient, plural: str, namespace: str, body: dict[str, Any]
+) -> dict[str, Any]:
+    """Create a CR; its group and version come from the body's apiVersion."""
+    group, version = body["apiVersion"].split("/")
+    return client.CustomObjectsApi(api).create_namespaced_custom_object(
+        group=group, version=version, namespace=namespace, plural=plural, body=body
+    )
+
+
+def delete_custom(
+    api: client.ApiClient,
+    group: str,
+    version: str,
+    plural: str,
+    namespace: str,
+    name: str,
+) -> None:
+    """Request a CR's deletion; one that is already gone is fine."""
+    try:
+        client.CustomObjectsApi(api).delete_namespaced_custom_object(
+            group=group, version=version, namespace=namespace, plural=plural, name=name
+        )
+    except ApiException as e:
+        if e.status != 404:
+            raise
+
+
 def condition(cr: dict[str, Any], cond_type: str) -> dict[str, Any] | None:
     for c in ((cr.get("status") or {}).get("conditions") or []):
         if c.get("type") == cond_type:
