@@ -1,0 +1,51 @@
+id: nico-standalone
+displayName: NICo standalone k0s
+# A standalone control plane (K0sControlPlane on a nico-lab machine) on the same
+# networking templates as cluster-type-nico-hcp.yaml. It defines a control-plane
+# VIP subnet, which a cluster on network attachments of the project replaces
+# with a tenant subnet it names (k0rdent-apis KNF-692): only
+# ensure_standalone_prereqs creates it, for test_cluster_tenant_networks.
+#
+# The VIP subnet's pool and length must fit global-default's window (19-28); a
+# cluster on the type's own networking carves a /28 and announces its first
+# usable address over BGP.
+networkSchemaRef:
+  template: /v1/regions/local/networking/network-schema-templates/nico
+k8s:
+  k0sNetworkProvider: calico
+  k0sVersion: v1.36.1
+  podCidrs:
+    - 10.243.0.0/16
+  serviceCidrs:
+    - 10.95.0.0/16
+  clusterTemplateName: cluster-nico-0-0-0-main
+  clusterTemplateVersion: 0.0.0-main
+  services: []
+  controlPlane:
+    type: standalone
+    replicas: 1
+    bootstrapConfig: {}
+    opConfig: {}
+    vipSubnet:
+      vpc: vpc-nico
+      addressPool: /v1/regions/local/compute/address-pools/global-default
+      prefixLength: 28
+  workers:
+    defaults: {}
+nodePools:
+  - id: control-plane
+    role: control-plane
+    machineType: /v1/regions/local/infrastructure/machine-types/nico-lab
+    nodeCountMin: 1
+    nodeCountMax: 1
+    nodeCountDefault: 1
+    networkAttachmentRef:
+      template: /v1/regions/local/networking/network-schema-templates/nico/network-attachment-templates/nico-lab
+  - id: workers
+    role: worker
+    machineType: /v1/regions/local/infrastructure/machine-types/nico-lab
+    nodeCountMin: 0
+    nodeCountMax: 6
+    nodeCountDefault: 1
+    networkAttachmentRef:
+      template: /v1/regions/local/networking/network-schema-templates/nico/network-attachment-templates/nico-lab
