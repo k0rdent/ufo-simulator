@@ -68,6 +68,29 @@ NICo adds a `phone_home` block to every instance's user-data, POSTing to
 default) to `nico-phone-home.service` on the bridge address, which replies 200 and logs each host
 (`journalctl -u nico-phone-home`). Set `nico_phone_home.enabled: false` to remove it.
 
+### Tenant BGP (standalone control-plane VIPs)
+
+A standalone k0s control plane deployed by k0rdent-apis runs FRR on the node and peers with its
+default gateway, `remote-as external`, to announce the cluster's API VIP as a /32. On real NICo
+that peer is the host's DPU. On a bridge north-south fabric the default gateway that `br-pxe`
+DHCP hands out is the CMP (`br_pxe_ip`), so `ansible/tenant-bgp.yml`, run by `deploy/install.sh`
+on the CMP after `dhcp-server.yml`, installs FRR there as that peer (`tenant_bgp` in
+`group_vars/all.yml`). It listens for sessions from the `br-pxe` range in its own AS
+(`tenant_bgp.asn`, 64600, which must differ from the nodes' own, 64513 on these labs), accepts only
+/32s inside `tenant_bgp.accept_prefixes` (the `global-default` pool, 10.20.0.0/16), advertises
+nothing back, and installs what it accepts, so the management cluster on the CMP reaches the VIP.
+Without it the management cluster never connects to such a cluster, which stays `creating`.
+
+It owns `/etc/frr/frr.conf`, as `frr.yml` does on a gateway node, so run it on a cmp node that is
+not also a gtw node. The CMP also runs MetalLB's speaker in FRR mode on the host network: this FRR
+installs its routes without kernel nexthop groups (`no zebra nexthop kernel enable`), since two
+zebras allocating nexthop-group ids from the same space overwrite each other without end.
+
+```bash
+vtysh -c "show bgp summary"        # one dynamic neighbor per control-plane node
+vtysh -c "show ip route bgp"       # B>* <vip>/32 via <node> on br-pxe
+```
+
 ## Useful Commands
 
 ```bash

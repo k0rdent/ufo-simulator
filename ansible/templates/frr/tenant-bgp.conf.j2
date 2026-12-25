@@ -1,0 +1,45 @@
+! Managed by Ansible (tenant-bgp.yml): the CMP's BGP speaker for tenant machines.
+! Tenant machines on {{ br_pxe_name }} peer with their default gateway ({{ br_pxe_ip }})
+! to announce host routes, such as a standalone k0s control plane's API VIP.
+! Accepted: /32s inside tenant_bgp.accept_prefixes. Advertised back: nothing.
+frr version 8
+frr defaults traditional
+hostname {{ inventory_hostname }}
+log syslog informational
+service integrated-vtysh-config
+!
+! The CMP already runs another zebra: MetalLB's speaker (FRR mode) shares the
+! host network namespace. Two zebras allocate kernel nexthop-group ids from the
+! same space and keep overwriting each other's ("Kernel deleted a nexthop group
+! ... sending it back down", thousands a minute), so this one installs its
+! routes with their nexthops inline and creates no nexthop groups.
+no zebra nexthop kernel enable
+!
+router bgp {{ tenant_bgp.asn }}
+ bgp router-id {{ tenant_bgp.router_id }}
+ no bgp default ipv4-unicast
+ neighbor tenants peer-group
+ neighbor tenants remote-as external
+ neighbor tenants description tenant machines on {{ br_pxe_name }}
+{% for range in tenant_bgp.listen_ranges %}
+ bgp listen range {{ range }} peer-group tenants
+{% endfor %}
+ bgp listen limit {{ tenant_bgp.listen_limit }}
+ !
+ address-family ipv4 unicast
+  neighbor tenants activate
+  neighbor tenants route-map tenant-in in
+  neighbor tenants route-map tenant-out out
+ exit-address-family
+!
+{% for prefix in tenant_bgp.accept_prefixes %}
+ip prefix-list tenant-host-routes seq {{ loop.index * 10 }} permit {{ prefix }} ge 32
+{% endfor %}
+!
+route-map tenant-in permit 10
+ match ip address prefix-list tenant-host-routes
+!
+route-map tenant-out deny 10
+!
+line vty
+!

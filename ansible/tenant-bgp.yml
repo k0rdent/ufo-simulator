@@ -1,0 +1,68 @@
+---
+# A BGP speaker on the CMP for tenant machines (tenant_bgp in group_vars/all.yml).
+#
+# On a bridge north-south fabric a tenant machine has one NIC on br-pxe, and
+# dhcp-server.yml hands it the CMP's br-pxe address as its router. A standalone
+# k0s control plane deployed by k0rdent-apis (cluster-nico's
+# initialize-k0s-vip-frr.sh) runs FRR on the node and peers with its default
+# gateway, `remote-as external`, to announce the cluster's API VIP as a /32: on
+# real NICo that peer is the host's DPU, here it is this speaker. The CMP
+# installs the routes it learns, so the management cluster, which runs on the
+# CMP, reaches the VIP; nothing is advertised back.
+#
+# It owns /etc/frr/frr.conf, as frr.yml does on a gateway node: run it on a
+# host that is a cmp node and not also a gtw node.
+# Run after linux.yml and dhcp-server.yml, so br-pxe and its address exist.
+
+- name: Deploy the tenant BGP speaker on the CMP
+  hosts: cmps
+  connection: local
+  gather_facts: true
+  become: true
+
+  vars_files:
+    - ./vars/common.yml
+    - ./vars/{{ artifacts_vars_file }}
+    - ./vars/{{ sdn_provider }}.yml
+
+  handlers:
+    - name: Restart FRR
+      ansible.builtin.service:
+        name: frr
+        state: restarted
+
+  tasks:
+    - name: Tenant BGP speaker
+      when: tenant_bgp.enabled | bool
+      block:
+        - name: Install FRR
+          ansible.builtin.apt:
+            name: frr
+            state: present
+            update_cache: false
+
+        - name: Deploy FRR daemons
+          ansible.builtin.template:
+            src: frr/daemons
+            dest: /etc/frr/daemons
+            owner: root
+            group: frr
+            mode: "0640"
+          notify: Restart FRR
+
+        - name: Deploy the tenant BGP configuration
+          ansible.builtin.template:
+            src: frr/tenant-bgp.conf.j2
+            dest: /etc/frr/frr.conf
+            owner: root
+            group: frr
+            mode: "0640"
+            backup: true
+            validate: vtysh --dryrun --inputfile %s
+          notify: Restart FRR
+
+        - name: Enable and start FRR
+          ansible.builtin.service:
+            name: frr
+            state: started
+            enabled: true
