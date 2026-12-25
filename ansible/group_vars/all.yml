@@ -338,6 +338,27 @@ br_pxe_dhcp:
   netmask: 255.255.255.0
   lease_time: 1h
 
+# The CMP's BGP speaker for tenant machines (ansible/tenant-bgp.yml). With
+# br-pxe DHCP on, a tenant machine's default gateway is br_pxe_ip, and a
+# standalone k0s control plane deployed by k0rdent-apis peers with it to
+# announce its API VIP as a /32, which the management cluster then reaches.
+tenant_bgp:
+  enabled: "{{ br_pxe_dhcp.enabled }}"
+  # Must differ from the nodes' own ASN: they peer `remote-as external`.
+  # k0rdent-apis gives them DEFAULT_NICO_BGP_LOCAL_ASN, 64513 on these labs.
+  asn: 64600
+  router_id: "{{ br_pxe_ip }}"
+  listen_ranges:
+    - "{{ pxe_base }}.0/{{ br_pxe_netmask }}"
+  listen_limit: 100
+  # Host routes are accepted only inside these prefixes. The default is the
+  # k0rdent-apis `global-default` address pool, which tenant subnets, and so
+  # VIP subnets, are carved from in the lab e2e. Add a pool's prefix to accept
+  # a VIP from it; keep the CMP's own networks (br-mgmt's 192.168.x) out, since
+  # a tenant /32 there would win over the connected route.
+  accept_prefixes:
+    - 10.20.0.0/16
+
 # cloud-init phone_home of NICo instances (ansible/phone-home.yml). NICo adds a phone_home
 # to 169.254.169.254:7777 to every instance's user-data; without an answer cloud-final.service
 # retries it for ~22 minutes. Servers on these bridges get it answered by the CMP.
