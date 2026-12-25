@@ -63,6 +63,7 @@ pytest tests/test_vpc_peering_intra_project.py -s
 pytest tests/test_vpc_peering_inter_project.py -s
 pytest tests/test_tenant_vpc_networks.py -s             # minutes; creates no machine
 pytest tests/test_instance_group_tenant_networks.py -s  # one nico-lab server
+pytest tests/test_cluster_tenant_networks.py -s        # standalone cluster, two nico-lab servers
 
 # By marker
 pytest -m hcp -s
@@ -80,7 +81,8 @@ pytest -m crossorg -s                     # cross-org only
 
 `-s` shows print/log output; default per-test timeout is 1800s (`pytest.ini`),
 raised to 3600s by a `timeout` marker on the peering, verity EW and
-tenant-network instance-group tests. It is
+tenant-network instance-group tests, and to 5400s on the tenant-network
+cluster test. It is
 wall-clock, so `E2E_DEMO_MODE` confirmation pauses count against it — add
 `--timeout=0` for a demo run.
 
@@ -177,6 +179,7 @@ Resource ids for clusters, instance groups, and security groups are
 | `test_vpc_peering_inter_project.py` | `peering`, `crossorg` | The same scenario across two orgs — cluster in `kind-main` (org `kind`) ↔ IG in `acme-main` (org `acme`); additionally asserts `spec.remote.namespace` and that neither side is listed under the other's VPC |
 | `test_tenant_vpc_networks.py` | `smoke`, `tenantvpc` | **KNF-690; creates no machine; minutes.** A VPC of the project's own (`creating` → `active`, no `ownerKind`, backend `nico`), get/list, PATCH (empty description clears); an `l3vpn` network in it (`vpcId`, `?vpc=` filter, PATCH) and the network refusals (no `vpcId`, `l2vpn`, `mtu`, unknown `vpcId`: 400/422, nothing written); a subnet from the routable `global-public` pool with `allocateGateway` (CIDR inside the pool, gateway = last usable address), get/list, a body with `cidr` refused, the same subnet id on a second network refused (409 `CONFLICT_DUPLICATE`); the VPC's default security group seeded from the UFO Subnet's CIDR, and gone with the last subnet; VPC delete refused while it has a network and network delete while it has a subnet (409 `CONFLICT_IN_USE`); teardown subnet → network → VPC to 404. See [Tenant VPCs](#tenant-vpcs-networks-and-project-attachments) |
 | `test_instance_group_tenant_networks.py` | `smoke`, `bmaas`, `tenantvpc` | **KNF-690.** VPC → `l3vpn` network → subnet → project network attachment (the lab pool's NIC layout moved onto the tenant network) → instance group on `nico-hcp` whose pool links the attachment; asserts the group is `active`, echoes the link and owns no VPC, each instance runs with an address from the subnet, and subnet, network, attachment and VPC deletes are refused while in use (409 `CONFLICT_IN_USE`); teardown IG → attachment → subnet → network → VPC. Skips until the deployment serves project attachments |
+| `test_cluster_tenant_networks.py` | `tenantvpc` | **KNF-692; `MOCK_MODE` off; two nico-lab servers.** VPC → `node` network + subnet with the project attachment, and `vip` network + subnet without a gateway, which no attachment uses → standalone cluster on `nico-standalone` whose pools link the attachment and whose `vipSubnet` names the VIP subnet. Asserts the create refusals (`vipSubnet` left out, without project attachments, unknown, or the node subnet), the create and GET's `vipSubnet` `{id, subnet}` and pool links; while it lives a PATCH of `vipSubnet` (409 `CONFLICT_IMMUTABLE`), a second cluster on the VIP subnet, an attachment on the VIP network and the deletes of both subnets, both networks, the attachment and the VPC (409 `CONFLICT_IN_USE`, each by its message); the ClusterDeployment's endpoint VIP is the subnet's first usable address and the bundles sit on the tenant network; `active` + ClusterDeployment Ready, no VPC or network of its own, the tenant VPC's effective security groups; deleting it removes its bundles and leaves the tenant objects. See [Tenant VPCs](#tenant-vpcs-networks-and-project-attachments) |
 
 **Every test that deletes a cluster or instance group also asserts its
 materialized networking went with it** (`helpers/materialized_networking.py`):
@@ -342,17 +345,17 @@ the template.
 
 ### Tenant VPCs, networks and project attachments
 
-The two `tenantvpc` tests cover k0rdent-apis **KNF-690**: a tenant creates a VPC
+The `tenantvpc` tests cover k0rdent-apis **KNF-690** and **KNF-692**: a tenant creates a VPC
 of the project's own, `l3vpn` networks in it and subnets carved from a shared
 address pool, one object at a time, and attaches an instance group's nodes to
-them through a project-level network attachment. Each object has its own
+them through a project-level network attachment, and then a cluster's. Each object has its own
 lifecycle: a create returns `201` `creating` and settles `active`, a delete is
 refused with `409 CONFLICT_IN_USE` while something holds the object, and
-nothing cascades. Both tests therefore tear down child first, each delete
+nothing cascades. The tests therefore tear down child first, each delete
 waiting for the `404` before the next, in a `finally` that tolerates `404` (a
 failed step still cleans up). Shared code is in `helpers/tenant_networks.py`.
 
-Both need:
+All need:
 
 - A k0rdent-apis build with tenant VPC create. On an older build `POST
   …/networking/vpcs` is a 404/405 and the test **skips**.
@@ -395,6 +398,45 @@ The attachment names the tenant network and subnet by id, and the layout
 grammar caps such an id at 26 characters, so those two ids are
 `igtn-net-<run_id>` and `igtn-sn-<run_id>` rather than the usual
 `{test}-{kind}-{run_id}`.
+
+`test_cluster_tenant_networks.py` (KNF-692) puts a standalone cluster on the
+same kind of objects and names its control-plane VIP subnet. It additionally
+needs:
+
+- **Clusters that link project network attachments** (a k0rdent-apis build
+  carrying KNF-692). On an older build the first create is refused with a 422
+  saying a cluster cannot link a project attachment, and the test **skips**
+  after its tenant objects, which its teardown removes.
+- **The `nico-standalone` ClusterType**, which `ensure_standalone_prereqs`
+  creates from `global/cluster-type-nico-standalone.yaml` and never deletes. Only
+  a type that defines `k8s.controlPlane.vipSubnet` takes `vipSubnet`, and a hosted
+  control plane defines none. It uses the `nico` templates, pools
+  `control-plane` and `workers` on `nico-lab`, and the lab's
+  `cluster-nico-0-0-0-main` ClusterTemplate. A standalone control plane on NICo
+  announces its VIP over BGP, so the worker needs `DEFAULT_NICO_BGP_LOCAL_ASN`.
+- **Two available `nico-lab` servers**, one per pool, checked as for the
+  instance-group test.
+- **The CMP's tenant BGP speaker** (`ansible/tenant-bgp.yml`, see the root
+  README). The management cluster reaches a standalone control plane only at its
+  VIP, which the node announces over BGP to its default gateway, on a bridge lab
+  the CMP. Without it the cluster stays `creating` and the test fails at the
+  wait for `active`, after every other check.
+
+It builds two networks in the VPC: `node`, whose subnet copies the pool and
+length of the schema's subnet as above and which the attachment connects to,
+and `vip`, which no attachment uses, whose subnet takes the pool's smallest
+block (`maxPrefixLength`) without a gateway. A VIP subnet must sit on a network
+no attachment uses, since an interface on a network can take an address from
+any of its subnets; reserve no gateway; and be in a VPC the control-plane pool
+connects to. Naming the node subnet as `vipSubnet` is refused for its gateway
+when it has one, and otherwise because the attachment uses its network.
+
+The refusals that only need the cluster's rows (the PATCH, a second cluster,
+the attachment on the VIP network, the in-use deletes) run right after the
+create, before the cluster comes up; so do the ClusterDeployment's endpoint VIP
+and the bundles, which the create workflow writes early. The tenant ids take
+the stem `cltn` (`cltn-net-<run_id>`, `cltn-vipsn-<run_id>`, …) for the same
+reason as above.
 
 ---
 
