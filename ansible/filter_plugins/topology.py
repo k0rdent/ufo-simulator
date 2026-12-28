@@ -278,26 +278,19 @@ def _switch_mgmt_mac(switch_name, ns_names, ew_names, switch_base_mac, ew_switch
     return "%s:00:00" % switch_base_mac
 
 
-def _eth_pci_slot(port_name):
-    """Stable synthetic PCI slot for byslot matching (not libvirt-assigned)."""
-    m = re.match(r"^eth(\d+)$", str(port_name or ""))
-    if not m:
-        return "0000:a3:00.0"
-    n = int(m.group(1))
-    if 1 <= n <= 4:
-        return "0000:a3:00.%d" % (n - 1)
-    if n >= 5:
-        return "0000:b%x:00.0" % (n - 5)
-    return "0000:a3:00.0"
+def _vm_nic_pci(slot_base, nic_index):
+    """PCI address and guest interface name of a VM's link NIC ``nic_index``.
 
-
-def _eth_pci_path(port_name, slot):
-    if str(port_name) == "eth0" or slot.startswith("0000:01:"):
-        return "/devices/pci0000:00/0000:00:01.3/%s/net/%s" % (slot, port_name)
-    if slot.startswith("0000:a3:"):
-        return "/devices/pci0000:a0/0000:a0:01.3/%s/net/%s" % (slot, port_name)
-    bus = slot[5:7]
-    return "/devices/pci0000:%s/0000:%s:01.0/%s/net/%s" % (bus, bus, slot, port_name)
+    create-vm.yml pins the n-th link NIC's virtio-net-pci device to slot
+    ``slot_base + n`` of the root bus, so the guest sees function
+    ``0000:00:<slot>.0`` and names it ``enp0s<slot>`` (systemd's predictable
+    name for that slot). Listing both here keeps the inventory, and so the
+    Machine's NICs and UFO's Links, matching what ufo-host-agent reports.
+    """
+    slot = int(slot_base) + int(nic_index)
+    address = "0000:00:%02x.0" % slot
+    name = "enp0s%d" % slot
+    return address, name, "/devices/pci0000:00/%s/net/%s" % (address, name)
 
 
 def _vm_links_for_server(server_name, all_links):
@@ -333,6 +326,7 @@ def nico_core_mock_machines(
     ns_switches=None,
     ew_switches=None,
     segment_id="00000000-0000-4000-9000-000000000000",
+    vm_nic_pci_slot_base=4,
 ):
     """Build nico-core-mock ``inventory.machines`` from lab topology rules.
 
@@ -340,6 +334,8 @@ def nico_core_mock_machines(
 
     - UUID ``00000000-0000-4000-8000-`` + zero-padded decimal index (12 digits)
     - MAC ``vm_base_mac`` + ``vm_index * vm_port_count + nic_index`` (link order)
+    - PCI address ``0000:00:<vm_nic_pci_slot_base + nic_index>.0`` and name
+      ``enp0s<slot>``, where create-vm.yml pins the NIC (see ``_vm_nic_pci``)
     - LLDP peer from the matching topology link (switch name + port)
     - Switch chassis MAC from NS/EW switch list order (same as dnsmasq/build-switch-nics)
 
@@ -358,11 +354,10 @@ def nico_core_mock_machines(
 
         nics = []
         for nic_index, link in enumerate(vm_links):
-            port = link["port"]
             switch = link["switch"]
             switch_port = link["switch_port"]
             mac = _mac_from_offset(vm_base_mac, base_offset + nic_index)
-            slot = _eth_pci_slot(port)
+            slot, _name, path = _vm_nic_pci(vm_nic_pci_slot_base, nic_index)
             chassis = _switch_mgmt_mac(
                 switch, ns_names, ew_names, switch_base_mac, ew_switch_base_mac
             )
@@ -377,7 +372,7 @@ def nico_core_mock_machines(
                     "pciProperties": {
                         "description": "I350 Gigabit Network Connection",
                         "device": "I350 Gigabit Network Connection",
-                        "path": _eth_pci_path(port, slot),
+                        "path": path,
                         "slot": slot,
                         "vendor": "Intel Corporation",
                     },

@@ -22,6 +22,14 @@
     label: "{{ link_item.remote }}:{{ link_item.remote_port }}"
   when: link_item.remote == vm_name
 
+- name: "{{ vm_name }} - Check its link NICs fit on the root PCI bus"
+  ansible.builtin.assert:
+    that: (vm_nic_pci_slot_base | int) >= 4 and (vm_nic_pci_slot_base | int) + (vm_links | length) - 1 <= 30
+    fail_msg: >-
+      {{ vm_links | length }} link NICs from slot {{ vm_nic_pci_slot_base }} do not fit in
+      root-bus slots 0x04-0x1e (libvirt's devices take 0x01-0x03 and 0x1f).
+    quiet: true
+
 - name: Check if VMs already exist
   ansible.builtin.command: virsh dominfo {{ vm_name }}
   register: vm_exists
@@ -50,7 +58,7 @@
     {% for link in vm_links %}
     {% set vm_mac = vm_base_mac ~ ':' ~ ('%02x' | format((vm_base_offset | int + loop.index0) // 256)) ~ ':' ~ ('%02x' | format((vm_base_offset | int + loop.index0) % 256)) %}
     --qemu-commandline='-netdev socket,udp=127.0.0.1:{{ link.udp_remote }},localaddr=127.0.0.1:{{ link.udp_local }},id={{ link.port }}'
-    --qemu-commandline='-device virtio-net-pci,netdev={{ link.port }},id=net{{ link.port }},mac={{ vm_mac }},speed=10000,duplex=full'
+    --qemu-commandline='-device virtio-net-pci,netdev={{ link.port }},id=net{{ link.port }},mac={{ vm_mac }},addr=0x{{ '%02x' | format(vm_nic_pci_slot_base | int + loop.index0) }},speed=10000,duplex=full'
     {% endfor %}
     {% if topology.north_south.fabric_type == "bridge" %}
     --network bridge={{ topology.north_south.bridge_name }},model=virtio
