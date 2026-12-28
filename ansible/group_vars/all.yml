@@ -255,6 +255,13 @@ redfish_username: admin
 redfish_password: password
 
 vm_base_mac: "52:54:00:12"
+# Slot, on the VM's root PCI bus, of its first link NIC: create-vm.yml pins the n-th one
+# (all_topology_links order, as its MAC) to slot vm_nic_pci_slot_base + n, function 0. The
+# nico-core-mock inventory lists the same addresses, 0000:00:<slot>.0, and the names the
+# guest gives them, enp0s<slot>, so what a host's ufo-host-agent reports matches the
+# Machine's NICs and UFO's Links. libvirt's own devices on the q35 root bus take slots
+# 0x01-0x03 (VGA, PCIe root ports) and 0x1f (SATA), so the NICs fit in 0x04-0x1e.
+vm_nic_pci_slot_base: 4
 bridge_name: br-mgmt
 vm_vcpus: 6
 vm_ram: 6144

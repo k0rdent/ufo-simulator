@@ -319,13 +319,21 @@ OS name as the map key and skip `match`, as every current cluster type does for
 `nico-rest.yml` renders a topology-derived inventory overlay
 ([`templates/k8s/nico/nico_core_mock_inventory_values.yaml.j2`](templates/k8s/nico/nico_core_mock_inventory_values.yaml.j2))
 and passes it to Helm with `-f`, overriding the chart defaults. UUID/MAC/LLDP
-match `create-vms.yml` on cmp01 (calculable on gtw01 — no libvirt query):
+and PCI address match `create-vms.yml` on cmp01 (calculable on gtw01 — no
+libvirt query). `create-vm.yml` pins the n-th link NIC to root-bus slot
+`vm_nic_pci_slot_base + n` (4 by default), and the inventory lists that address
+and the name the guest gives it, so what a host's ufo-host-agent reports
+matches the Machine's NICs:
 
 ```
-eth1   0000:a3:00.0   → leaf-0   swp{N+1}     (MAC offset vm_index * vm_port_count + 0)
-eth2   0000:a3:00.1   → leaf-1   swp{N+1}
-eth5…eth12            → ewf-leaf-su00-r0…r7 breakout ports (swpXsY)
+topology port  guest NIC  PCI address    → switch port
+eth1           enp0s4     0000:00:04.0   → leaf-0   swp{N+1}   (MAC offset vm_index * vm_port_count + 0)
+eth2           enp0s5     0000:00:05.0   → leaf-1   swp{N+1}
+eth5…eth12     enp0s6…13  0000:00:06.0…  → ewf-leaf-su00-r0…r7 breakout ports (swpXsY)
 ```
+
+The management NIC (`--network bridge`, no LLDP peer) is not in the inventory;
+libvirt puts it behind a PCIe root port, `0000:01:00.0`, `enp1s0`.
 
 **What the current templates use.** The east-west types match by
 `match.fabricLocation.railId` — the Link CR carries `rail_id`, so a block picks

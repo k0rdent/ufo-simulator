@@ -19,7 +19,8 @@
             switch_base_mac,
             ew_switch_base_mac,
             topology.spines + topology.leafs,
-            topology_ew.spines + topology_ew.leafs
+            topology_ew.spines + topology_ew.leafs,
+            vm_nic_pci_slot_base=vm_nic_pci_slot_base
           )
       }}
 
