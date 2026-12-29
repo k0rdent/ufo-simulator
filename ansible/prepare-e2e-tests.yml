@@ -54,6 +54,7 @@
       - netris-hcp-ew
       - nico-verity-hcp-ew
       - nico-verity-hcp-ew-hostcfg
+      - nico-hcp-nvlink
 
   tasks:
     - name: Prepare e2e tests

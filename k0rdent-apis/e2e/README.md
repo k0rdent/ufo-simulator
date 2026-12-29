@@ -291,7 +291,9 @@ GPUs; the simulator's mock gives each server 1 today, so a standard lab skips it
 It also needs a CAPN and a nico-core-mock that report NVLink status, one
 available `nico-lab` server, `MOCK_MODE` off, and a Control Platform open to the
 project's organization with `settings.loadBalancerAddresses` above its default of
-1, which Traefik's Service already uses.
+1, which Traefik's Service already uses. It also needs a `nico-hcp-nvlink` entry
+in `kcm-system/hcp-host-clusters`, which `prepare-e2e-tests.yml` creates from
+`e2e_hcp_cluster_type_ids`.
 
 For the takeover it serves a temporary webhook on 127.0.0.1 that holds one UFO
 write open (`helpers/held_update.py`): UFO must not call the second VM `Attached`
