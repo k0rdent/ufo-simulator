@@ -20,7 +20,8 @@
             ew_switch_base_mac,
             topology.spines + topology.leafs,
             topology_ew.spines + topology_ew.leafs,
-            vm_nic_pci_slot_base=vm_nic_pci_slot_base
+            vm_nic_pci_slot_base=vm_nic_pci_slot_base,
+            gpus_per_machine=nico_core_mock_gpus_per_machine
           )
       }}
 

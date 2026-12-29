@@ -287,7 +287,10 @@ back.
 
 `test_vsna_nvlink.py` starts no VM: it writes the `VirtServerNicAttachment` a VM
 provider would. It skips unless UFO has that CRD and every NICo machine has 4
-GPUs; the simulator's mock gives each server 1 today, so a standard lab skips it.
+GPUs. The simulator's mock gives each server `nico_core_mock_gpus_per_machine`
+(4 by default). A lab deployed with an older inventory has 1 per server, kept in
+the mock's state file even after the inventory is rendered again: raise the GPU
+count there with the mock stopped, or the test skips.
 It also needs a CAPN and a nico-core-mock that report NVLink status, one
 available `nico-lab` server, `MOCK_MODE` off, and a Control Platform open to the
 project's organization with `settings.loadBalancerAddresses` above its default of
