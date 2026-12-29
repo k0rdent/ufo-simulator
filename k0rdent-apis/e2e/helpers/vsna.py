@@ -297,14 +297,13 @@ class Attachment:
                     "labels": {k8s.LABEL_NETWORK_BUNDLE: f"{self.name}-bundle"},
                 },
                 "spec": {
-                    "nvlinks": [
-                        {
-                            "name": f"nvlink{i}",
+                    "nvlinks": {
+                        f"nvlink{i}": {
+                            "match": {"deviceInstance": device},
                             "connectToNetwork": {"name": VM_NETWORK},
-                            "device": {"deviceInstance": device},
                         }
                         for i, device in enumerate(devices)
-                    ],
+                    },
                     "placement": {
                         "providerID": host.provider_id,
                         "node": host.name,
