@@ -327,8 +327,12 @@ def nico_core_mock_machines(
     ew_switches=None,
     segment_id="00000000-0000-4000-9000-000000000000",
     vm_nic_pci_slot_base=4,
+    gpus_per_machine=4,
 ):
     """Build nico-core-mock ``inventory.machines`` from lab topology rules.
+
+    Every machine gets ``gpus_per_machine`` NVLink GPUs: 4 by default, which
+    test_vsna_nvlink needs (a VM takes 2 of them).
 
     Must stay aligned with create-vms.yml / create-vm.yml:
 
@@ -344,6 +348,9 @@ def nico_core_mock_machines(
     ns_names = [s["name"] if isinstance(s, dict) else s for s in (ns_switches or [])]
     ew_names = [s["name"] if isinstance(s, dict) else s for s in (ew_switches or [])]
     port_count = int(vm_port_count or 12)
+    gpu_count = int(gpus_per_machine)
+    if not 1 <= gpu_count <= 8:
+        raise ValueError("gpus_per_machine must be 1 to 8, got %r" % gpus_per_machine)
     machines = []
 
     for vm_index, node in enumerate(nodes or []):
@@ -384,18 +391,21 @@ def nico_core_mock_machines(
             if nics
             else _mac_from_offset(vm_base_mac, base_offset)
         )
-        # Match static nico-core-mock values.yaml: A30 GPU (NVLink) + 4× ConnectX-5 Ex IB.
+        # A30 GPUs (NVLink) as in nico-core-mock's static values.yaml, gpus_per_machine of
+        # them at buses C1, C2, ..., + 4x ConnectX-5 Ex IB. The first GPU keeps the bus and
+        # serial a lab had when every machine had one.
         gpus = [
             {
                 "driverVersion": "580.126.16",
                 "frequency": "930 MHz",
                 "inforomVersion": "1001.0205.00.02",
                 "name": "NVIDIA A30",
-                "pciBusId": "00000000:C1:00.0",
-                "serial": str(1651922012475 + vm_index),
+                "pciBusId": "00000000:%02X:00.0" % (0xC1 + gpu),
+                "serial": str(1651922012475 + 1000 * gpu + vm_index),
                 "totalMemory": "24576 MiB",
                 "vbiosVersion": "92.00.66.00.04",
             }
+            for gpu in range(gpu_count)
         ]
         ib_ports = (
             ("0000:e1:00.0", "ibp225s0f0", "0000:e0:01.4"),
@@ -482,7 +492,7 @@ def nico_core_mock_machines(
                     {
                         "type": "GPU",
                         "name": "NVIDIA A30",
-                        "count": 1,
+                        "count": len(gpus),
                         "frequency": "930 MHz",
                         "capacity": "24576 MiB",
                         "device_type": "NVLink",
