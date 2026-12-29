@@ -3,7 +3,8 @@
 k0rdent-apis KNF-692 (``docs/specs/2026-12-24-knf-692-clusters-on-tenant-networks-design.md``):
 a cluster's node pools link a project network attachment, as an instance group's
 can (KNF-690), and the create names the tenant subnet that holds the
-control-plane VIP (``vipSubnet: {id}``), since such a cluster carves no subnet.
+control-plane VIP (``vipSubnetRef: {subnet}``, the subnet's link), since such a
+cluster carves no subnet.
 On the lab, through the API:
 
   * a VPC of the project's own with two ``l3vpn`` networks: ``node``, with a
@@ -14,16 +15,16 @@ On the lab, through the API:
     network can take an address from any of its subnets), reserve no gateway,
     and be in a VPC the control-plane pool connects to;
   * creates refused before anything is written, each leaving no cluster:
-    ``vipSubnet`` left out while the ClusterType defines one (422),
-    ``vipSubnet`` with pools on the ClusterType's own networking (422), a
-    ``vipSubnet`` the project does not have (422), and the node subnet as
-    ``vipSubnet`` (422 for its gateway when it has one, else 409
+    ``vipSubnetRef`` left out while the ClusterType defines one (422),
+    ``vipSubnetRef`` with pools on the ClusterType's own networking (422), a
+    ``vipSubnetRef`` the project does not have (422), and the node subnet as
+    ``vipSubnetRef`` (422 for its gateway when it has one, else 409
     ``CONFLICT_IN_USE`` naming the attachment, whose network it is on);
   * a cluster on ``nico-standalone`` whose pools link the attachment, with no
-    ``networkSchemaRef``, naming the VIP subnet: the create shows ``vipSubnet``
-    as ``{id, subnet}`` and each pool's link;
+    ``networkSchemaRef``, naming the VIP subnet: the create shows
+    ``vipSubnetRef`` as ``{subnet}`` and each pool's link;
   * while it lives, each refused with 409 and the guard's own message: a PATCH
-    carrying ``vipSubnet`` (``CONFLICT_IMMUTABLE``); a second cluster naming
+    carrying ``vipSubnetRef`` (``CONFLICT_IMMUTABLE``); a second cluster naming
     the VIP subnet, an attachment connecting to the VIP network, and deleting
     the VIP subnet, the attachment, the node subnet, either network and the
     VPC (``CONFLICT_IN_USE``). They need only the cluster's rows, so they run
@@ -33,7 +34,7 @@ On the lab, through the API:
     address, and each pool's NetworkBundle connects its NIC to the tenant
     network's UFO Network only;
   * the cluster is ``active`` and its ClusterDeployment Ready; the GET shows
-    ``vipSubnet`` and the links, it owns no VPC and no network, and its
+    ``vipSubnetRef`` and the links, it owns no VPC and no network, and its
     effective security groups are the tenant VPC's, with no group of its own;
   * deleting it removes its bundles and leaves the tenant objects ``active``;
     the attachment, the subnets, the networks and the VPC then delete one at a
@@ -44,7 +45,7 @@ What the lab provides is discovered, not hard-coded:
   * ClusterType: ``nico-standalone`` (``global/cluster-type-nico-standalone.yaml``,
     created by ``ensure_standalone_prereqs``), pools ``control-plane`` and
     ``workers``, one node each, on the ``nico`` templates. Only a type that
-    defines ``k8s.controlPlane.vipSubnet`` takes ``vipSubnet``; a hosted control
+    defines ``k8s.controlPlane.vipSubnet`` takes ``vipSubnetRef``; a hosted control
     plane defines none.
   * Machine type and NIC layout: the pools as GET resolves them from their
     attachment template (``nico-lab``: ``enp1s0``, DHCP, on ``net-nico``), moved
@@ -212,7 +213,7 @@ def test_cluster_on_tenant_network(session, api_base, region, project, run_id, r
     ct = api.get_json(session, f"{api_base}{ct_link}")
     assert (ct.get("k8s") or {}).get("controlPlane", {}).get("vipSubnet"), (
         f"ClusterType {ct.get('id')} defines no k8s.controlPlane.vipSubnet; a cluster on project "
-        f"attachments takes vipSubnet only from a type that does"
+        f"attachments takes vipSubnetRef only from a type that does"
     )
     pools = {p.get("id"): p for p in ct.get("nodePools") or []}
     wanted = [entry["id"] for entry in cluster_yaml["nodePools"]]
@@ -363,18 +364,22 @@ def test_cluster_on_tenant_network(session, api_base, region, project, run_id, r
         att_link = resp.json().get("selfLink") or f"/v1/regions/{region}/projects/{project}/{tn.NETWORK_ATTACHMENTS}/{att_id}"
         log.ok(att_link)
 
-        vip_link = f"/v1/regions/{region}/projects/{project}/{tn.NETWORKS}/{vip_net_id}/subnets/{vip_sn_id}"
-        want_vip = {"id": vip_sn_id, "subnet": vip_link}
+        def sublink(network: str, subnet: str) -> str:
+            return f"/v1/regions/{region}/projects/{project}/{tn.NETWORKS}/{network}/subnets/{subnet}"
+
+        vip_link = sublink(vip_net_id, vip_sn_id)
+        want_vip = {"subnet": vip_link}
         want_links = {pool_id: {"attachment": att_link} for pool_id in wanted}
 
         def body(cid: str, vip: str | None, linked: bool = True) -> dict[str, Any]:
+            """A cluster create; vip is the link vipSubnetRef names, or None to leave it out."""
             out = stamp_id(cluster_yaml, cid)
             out["nodePools"] = [
                 {**entry, "networkAttachmentRef": {"attachment": att_link}} if linked else dict(entry)
                 for entry in cluster_yaml["nodePools"]
             ]
             if vip is not None:
-                out["vipSubnet"] = {"id": vip}
+                out["vipSubnetRef"] = {"subnet": vip}
             return out
 
         def refused_create(what: str, cid: str, payload: dict[str, Any], status: int, reason: str, message: str):
@@ -396,54 +401,54 @@ def test_cluster_on_tenant_network(session, api_base, region, project, run_id, r
                 "the deployed k0rdent-apis cannot link a project network attachment from a cluster yet: "
                 f"{tn.error_message(resp)[:300]}"
             )
-        _assert_refused(resp, "vipSubnet left out", 422, "INVALID_ARGUMENT", "vipSubnet is required")
-        assert api.get(session, cluster_url).status_code == 404, "vipSubnet left out: a refused create left a cluster"
+        _assert_refused(resp, "vipSubnetRef left out", 422, "INVALID_ARGUMENT", "vipSubnetRef is required")
+        assert api.get(session, cluster_url).status_code == 404, "vipSubnetRef left out: a refused create left a cluster"
         refused_create(
-            "vipSubnet with pools on the ClusterType's networking", cluster_id, body(cluster_id, vip_sn_id, linked=False),
-            422, "INVALID_ARGUMENT", "vipSubnet is accepted only when the node pools link project network attachments",
+            "vipSubnetRef with pools on the ClusterType's networking", cluster_id, body(cluster_id, vip_link, linked=False),
+            422, "INVALID_ARGUMENT", "vipSubnetRef is accepted only when the node pools link project network attachments",
         )
         refused_create(
-            "a vipSubnet the project does not have", cluster_id, body(cluster_id, missing_sn_id),
-            422, "INVALID_ARGUMENT", f'vipSubnet.id: the project has no subnet "{missing_sn_id}"',
+            "a vipSubnetRef the project does not have", cluster_id, body(cluster_id, sublink(vip_net_id, missing_sn_id)),
+            422, "INVALID_ARGUMENT", f'vipSubnetRef.subnet: the project has no subnet "{missing_sn_id}"',
         )
         if subnets[sn_id].get("gateway"):
             refused_create(
-                "the node subnet, which reserves a gateway, as vipSubnet", cluster_id, body(cluster_id, sn_id),
-                422, "INVALID_ARGUMENT", f'vipSubnet: subnet "{sn_id}" reserves gateway address',
+                "the node subnet, which reserves a gateway, as vipSubnetRef", cluster_id, body(cluster_id, sublink(net_id, sn_id)),
+                422, "INVALID_ARGUMENT", f'vipSubnetRef: subnet "{sn_id}" reserves gateway address',
             )
         else:
             refused_create(
-                "the node subnet as vipSubnet", cluster_id, body(cluster_id, sn_id),
+                "the node subnet as vipSubnetRef", cluster_id, body(cluster_id, sublink(net_id, sn_id)),
                 409, "CONFLICT_IN_USE",
-                f'vipSubnet: subnet "{sn_id}" sits on network "{net_id}", which network attachment(s) "{att_id}" use',
+                f'vipSubnetRef: subnet "{sn_id}" sits on network "{net_id}", which network attachment(s) "{att_id}" use',
             )
         log.ok()
 
         # ------------------------------------------------------------ cluster
-        log.step(f"POST cluster {cluster_id} on {ct_link}: pools linking {att_id}, vipSubnet {vip_sn_id}")
-        resp = session.post(clusters, json=body(cluster_id, vip_sn_id), timeout=60)
+        log.step(f"POST cluster {cluster_id} on {ct_link}: pools linking {att_id}, vipSubnetRef {vip_sn_id}")
+        resp = session.post(clusters, json=body(cluster_id, vip_link), timeout=60)
         if resp.status_code in (200, 201):
             teardown.add(cluster_url, f"cluster {cluster_id}", timeout=_CLUSTER_TIMEOUT)
         assert resp.status_code in (200, 201), f"{resp.status_code}: {resp.text[:500]}"
         created = resp.json()
         cluster_uid = created["uid"]
-        assert created.get("vipSubnet") == want_vip, f"create: vipSubnet={created.get('vipSubnet')!r}, want {want_vip}"
+        assert created.get("vipSubnetRef") == want_vip, f"create: vipSubnetRef={created.get('vipSubnetRef')!r}, want {want_vip}"
         assert not created.get("networkSchemaRef"), created.get("networkSchemaRef")
         got_links = {p.get("id"): p.get("networkAttachmentRef") for p in created.get("nodePools") or []}
         assert got_links == want_links, f"create: networkAttachmentRef per pool {got_links}, want {want_links}"
         log.ok(f"accepted ({resp.status_code}), uid={cluster_uid}")
 
         # ------------------------------------- refused while the cluster lives
-        log.step("PATCH vipSubnet refused (409 CONFLICT_IMMUTABLE)")
-        resp = session.patch(cluster_url, json={"vipSubnet": {"id": sn_id}}, timeout=60)
-        _assert_refused(resp, "PATCH vipSubnet", 409, "CONFLICT_IMMUTABLE", "vipSubnet is immutable")
-        assert api.get_json(session, cluster_url).get("vipSubnet") == want_vip, "a refused PATCH changed vipSubnet"
+        log.step("PATCH vipSubnetRef refused (409 CONFLICT_IMMUTABLE)")
+        resp = session.patch(cluster_url, json={"vipSubnetRef": {"subnet": sublink(net_id, sn_id)}}, timeout=60)
+        _assert_refused(resp, "PATCH vipSubnetRef", 409, "CONFLICT_IMMUTABLE", "vipSubnetRef is immutable")
+        assert api.get_json(session, cluster_url).get("vipSubnetRef") == want_vip, "a refused PATCH changed vipSubnetRef"
         log.ok()
 
         log.step("a second cluster on the VIP subnet, and an attachment on its network, refused (409 CONFLICT_IN_USE)")
         refused_create(
-            "a second cluster naming the VIP subnet", second_id, body(second_id, vip_sn_id),
-            409, "CONFLICT_IN_USE", f'vipSubnet: subnet "{vip_sn_id}" is in use by cluster(s) "{cluster_id}"',
+            "a second cluster naming the VIP subnet", second_id, body(second_id, vip_link),
+            409, "CONFLICT_IN_USE", f'vipSubnetRef: subnet "{vip_sn_id}" is in use by cluster(s) "{cluster_id}"',
         )
         vip_layout, _, _ = tn.retarget_attachment(layouts[0], network_id=vip_net_id, subnet_id=vip_sn_id)
         resp = session.post(
@@ -540,8 +545,8 @@ def test_cluster_on_tenant_network(session, api_base, region, project, run_id, r
             desc="ClusterDeployment Ready", steps=log, log_every=2,
         )
 
-        log.step("the GET shows vipSubnet and the links; the cluster owns no VPC or network")
-        assert cluster_obj.get("vipSubnet") == want_vip, f"GET: vipSubnet={cluster_obj.get('vipSubnet')!r}, want {want_vip}"
+        log.step("the GET shows vipSubnetRef and the links; the cluster owns no VPC or network")
+        assert cluster_obj.get("vipSubnetRef") == want_vip, f"GET: vipSubnetRef={cluster_obj.get('vipSubnetRef')!r}, want {want_vip}"
         assert not cluster_obj.get("networkSchemaRef"), cluster_obj.get("networkSchemaRef")
         got_links = {p.get("id"): p.get("networkAttachmentRef") for p in cluster_obj.get("nodePools") or []}
         assert got_links == want_links, f"GET: networkAttachmentRef per pool {got_links}, want {want_links}"

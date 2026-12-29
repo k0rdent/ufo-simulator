@@ -241,6 +241,9 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
         got = api.get_json(session, vpc_url)
         assert got.get("state") == "active" and not got.get("ownerKind"), got
         assert vpc_id in _ids(api.list_items(session, vpcs, params=_ALL)), f"{vpc_id} missing from listVPCs"
+        assert vpc_id in _ids(api.list_items(session, vpcs, params={**_ALL, "owner": "tenant"})), (
+            f"{vpc_id} missing from listVPCs?owner=tenant"
+        )
         log.ok()
 
         log.step(f"PATCH VPC {vpc_id}: displayName + description, then an empty description clears it")
@@ -292,9 +295,10 @@ def test_tenant_vpc_network_subnet_crud(session, api_base, region, project, run_
         net_generation = tn.ufo_generation(ufo_net)
         log.ok(f"generation={net_generation}")
 
-        log.step(f"GET {tn.NETWORKS}?vpc={vpc_id} lists exactly {net_id}")
-        listed = api.list_items(session, networks, params={**_ALL, "vpc": vpc_id})
-        assert _ids(listed) == [net_id], f"?vpc={vpc_id} listed {[(n.get('id'), n.get('vpcId')) for n in listed]}"
+        log.step(f"GET {tn.NETWORKS}?vpcId={vpc_id}, and ?vpc= its fabric name, list exactly {net_id}")
+        for params in ({"vpcId": vpc_id}, {"vpc": created["ufoCrName"]}):
+            listed = api.list_items(session, networks, params={**_ALL, **params})
+            assert _ids(listed) == [net_id], f"{params} listed {[(n.get('id'), n.get('vpcId')) for n in listed]}"
         log.ok()
 
         log.step(f"PATCH network {net_id} displayName")
