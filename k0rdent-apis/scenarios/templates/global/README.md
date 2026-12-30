@@ -22,7 +22,7 @@ node pool. Neither carries `networkSchema` / `networkAttachment` inline.
 | `cluster-type-netris-hcp-ew.yaml` | `compute/cluster-types` (HCP + Netris E/W rails eth-ew0..3; also used by `instance_group_ew`) → `nico-netris-ew` / `nico-lab-netris-ew` |
 | `cluster-type-nico-verity-hcp-ew.yaml` | `compute/cluster-types` (HCP + Verity E/W; verity labs only) → `nico-verity-ew` / `nico-lab-verity-ew` |
 | `cluster-type-nico-verity-ew.yaml` | `compute/cluster-types` (BMaaS + Verity E/W; no test deploys it) → same templates as above |
-| `hcp-config-single-replica.yaml` | `compute/hcp-configs` (1 control-plane replica; the seeded ones run 3, more than a single-node lab can place) — only `ensure_hostcfg_prereqs` and `ensure_nvlink_prereqs` create it |
+| `hcp-config-single-replica.yaml` | `compute/hcp-configs` (1 control-plane replica; the seeded ones run 3, more than a single-node lab can place) — `ensure_global_prereqs` creates it, for `hcp_cluster/cluster.yaml`; `ensure_hostcfg_prereqs` and `ensure_nvlink_prereqs` list it too |
 | `cluster-type-nico-verity-hcp-ew-hostcfg.yaml` | `compute/cluster-types` (`nico-verity-hcp-ew` plus `k8s.networkOperatorProfile`; verity labs only) → `nico-verity-ew` / `nico-lab-verity-ew`, whose `host_agent` it inherits — only `ensure_hostcfg_prereqs` creates it |
 | `cluster-type-nico-standalone.yaml` | `compute/cluster-types` (standalone control plane with a `k8s.controlPlane.vipSubnet`; pools `control-plane` and `workers`) → `nico` / `nico-lab` — only `ensure_standalone_prereqs` creates it, for `test_cluster_tenant_networks` |
 | `network-schema-template-nico-nvlink.yaml` | `networking/network-schema-templates` (NICo + NVLink) — only `ensure_nvlink_prereqs` creates it |
