@@ -165,7 +165,7 @@ Resource ids for clusters, instance groups, and security groups are
 
 | Test | Marker | Summary |
 |---|---|---|
-| `test_hcp_cluster.py` | `smoke`, `hcp` | Ensure address pools + cluster types; create HCP cluster; wait API `active` + ClusterDeployment Ready; delete |
+| `test_hcp_cluster.py` | `smoke`, `hcp` | Ensure address pools, cluster types and the single-replica HCPConfig; create HCP cluster naming it; wait API `active` + ClusterDeployment Ready; delete |
 | `test_hcp_cluster_ew.py` | `smoke`, `hcp` | **netris labs only.** HCP cluster on `netris-hcp-ew`; asserts the cluster owns a netris VPC, that every machine's `NicoNetworkConfig` has resolved `eth-ew*` addresses/routes, and that the netris `LinkAttachment`s reach `Applied` |
 | `test_instance_group_ew.py` | `smoke`, `bmaas` | **netris labs only.** Same east-west assertions as above, reached through the instance-group path on the same cluster type |
 | `test_hcp_cluster_ew_verity.py` | `smoke`, `hcp` | **verity labs only.** Two-node HCP cluster on `nico-verity-hcp-ew` (Spectrum-X); asserts resolved `eth-ew*` netplan, one `HGXTenantAssignment` per host at `ReconcileReady=True`, and that each `P2P` records the two halves of one /31 matching the rendered addresses |
