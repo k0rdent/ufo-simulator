@@ -39,7 +39,7 @@ GLOBAL_PREREQS: tuple[tuple[str, str], ...] = (
     ),
     ("global/cluster-type-nico-hcp.yaml", "compute/cluster-types"),
     ("global/cluster-type-netris-hcp-ew.yaml", "compute/cluster-types"),
-    # The HCPConfig hcp_cluster/cluster.yaml names. A cluster on an hcp type
+    # The HCPConfig the hcp scenarios' clusters name. A cluster on an hcp type
     # without `opConfig.hcp` must name one, and the seeded ones run 3 replicas,
     # more than the lab's single-node management cluster can place.
     ("global/hcp-config-single-replica.yaml", "compute/hcp-configs"),
