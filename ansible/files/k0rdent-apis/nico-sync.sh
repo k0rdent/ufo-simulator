@@ -266,13 +266,15 @@ while read -r M; do
   BODY_LINE=$(printf '%s' "$OUT" | sed '$d')
   MSG=$(printf '%s' "$BODY_LINE" | jq -c '.error // .server // .' 2>/dev/null || echo "$BODY_LINE")
   case "$CODE" in
+    # A registration of a server that is already there: 200 with that server, or
+    # 409. Not one to wait for below, since it may be in use.
+    200|409) info "  = $ID already registered"; SKIPPED=$((SKIPPED+1)) ;;
     2*)
       SLUG=$(printf '%s' "$BODY_LINE" | jq -r .id)
       info "  ✓ $ID → k0rdent slug=$SLUG (mac=$BMC_MAC)"
       CREATED=$((CREATED+1))
       CREATED_SLUGS+=("$SLUG")
       ;;
-    409) info "  = $ID already registered"; SKIPPED=$((SKIPPED+1)) ;;
     *)   info "  ✗ $ID HTTP $CODE $MSG"; FAILED=$((FAILED+1)) ;;
   esac
 done < <(echo "$MACHINES" | jq -c '.[]')
