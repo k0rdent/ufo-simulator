@@ -40,6 +40,9 @@ organizations:
   image:
     repository: "registry.ci.mirantis.com/k0rdent-apis/images/k0r-organizations"
     pullPolicy: Always
+  env:
+    # Where the accept links in invitation emails point.
+    INVITE_BASE_URL: "{{ k0rdent_apis_base_url }}"
 
 compute:
   image:
@@ -110,9 +113,6 @@ workflow:
     # generic-service _deployment.tpl.
     fileSecretRef: null
     env:
-      # Where invite emails point. Workflow-worker exits at boot if empty,
-      # so set it even if you don't send invites yet.
-      INVITE_BASE_URL: "{{ k0rdent_apis_base_url }}"
       NICO_REST_API_BASE_URL: "{{ nico_api_base_url }}"
       NICO_KEYCLOAK_BASE_URL: "{{ nico_keycloak_base_url }}"
       NICO_KEYCLOAK_REALM:   "{{ nico_keycloak_realm }}"
