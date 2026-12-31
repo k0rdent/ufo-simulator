@@ -326,6 +326,17 @@ def assert_create_refused(
     return resp
 
 
+def create(
+    session, collection_url: str, body: dict[str, Any], what: str, teardown: "Teardown", *, timeout: float = GONE_TIMEOUT
+) -> requests.Response:
+    """POST a create and, once accepted, hand the object to ``teardown``, before
+    the caller asserts anything about the response. ``timeout`` is its delete's."""
+    resp = session.post(collection_url, json=body, timeout=60)
+    if resp.status_code in (200, 201):
+        teardown.add(f"{collection_url}/{body['id']}", what, timeout=timeout)
+    return resp
+
+
 class Teardown:
     """Delete what a test created, newest first, each until it is gone.
 

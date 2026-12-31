@@ -64,6 +64,20 @@ def get_custom(
         raise
 
 
+def get_cluster_custom(
+    api: client.ApiClient, group: str, version: str, plural: str, name: str
+) -> dict[str, Any] | None:
+    """A cluster-scoped CR, or None when it does not exist."""
+    try:
+        return client.CustomObjectsApi(api).get_cluster_custom_object(
+            group=group, version=version, plural=plural, name=name
+        )
+    except ApiException as e:
+        if e.status == 404:
+            return None
+        raise
+
+
 def create_custom(
     api: client.ApiClient, plural: str, namespace: str, body: dict[str, Any]
 ) -> dict[str, Any]:

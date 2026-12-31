@@ -374,7 +374,8 @@ lifecycle: a create returns `201` `creating` and settles `active`, a delete is
 refused with `409 CONFLICT_IN_USE` while something holds the object, and
 nothing cascades. The tests therefore tear down child first, each delete
 waiting for the `404` before the next, in a `finally` that tolerates `404` (a
-failed step still cleans up). Shared code is in `helpers/tenant_networks.py`.
+failed step still cleans up). Shared code is in `helpers/tenant_networks.py`,
+and for the clusters in `helpers/node_network.py` and `helpers/clusters.py`.
 
 All need:
 
@@ -479,6 +480,9 @@ e2e/
     nico.py            # read-only NICo REST: GPUs per machine, an instance's NVLink interfaces
     secgroups.py       # SG lifecycle, one rule vocabulary, effective-read asserts
     tenant_networks.py # tenant VPC / network / subnet / project attachment lifecycle, child-first teardown
+    node_network.py    # one tenant VPC, network, subnet and attachment for a cluster's node pools
+    clusters.py        # cluster lifecycle waits, worker scale, the NetworkBundles behind one
+    workload.py        # the workload cluster itself: nodes, a pod's logs and exec
     vpc_peering.py     # shared peering handshake (provision, CR/backend asserts)
     vsna.py            # VirtServerNicAttachments and the host's GPU -> partition list in UFO, CAPN and NICo
     steps.py           # numbered runtime STEP progress (pytest -s)
