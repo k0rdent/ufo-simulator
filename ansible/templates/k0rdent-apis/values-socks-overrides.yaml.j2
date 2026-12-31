@@ -137,6 +137,8 @@ workflow:
       caSecretName: "{{ k0rdent_apis_issuer_ca_secret }}"
 {% endif %}
   config:
+    metallb:
+      catalogServiceTemplate: "{{ k0rdent_apis_metallb_catalog_service_template }}"
     worker:
       mockMode: "false"
     reconciler:

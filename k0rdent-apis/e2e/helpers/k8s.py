@@ -78,6 +78,20 @@ def get_cluster_custom(
         raise
 
 
+def deployment_env(api: client.ApiClient, namespace: str, name: str) -> dict[str, str]:
+    """The environment a Deployment gives its first container: its ConfigMaps
+    (``envFrom``), overridden by the entries with a literal value. A value that
+    comes from a Secret is left out."""
+    container = client.AppsV1Api(api).read_namespaced_deployment(name, namespace).spec.template.spec.containers[0]
+    env: dict[str, str] = {}
+    for source in container.env_from or []:
+        if source.config_map_ref:
+            config_map = client.CoreV1Api(api).read_namespaced_config_map(source.config_map_ref.name, namespace)
+            env.update(config_map.data or {})
+    env.update({entry.name: entry.value for entry in container.env or [] if entry.value is not None})
+    return env
+
+
 def create_custom(
     api: client.ApiClient, plural: str, namespace: str, body: dict[str, Any]
 ) -> dict[str, Any]:

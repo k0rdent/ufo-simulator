@@ -65,6 +65,7 @@ pytest tests/test_tenant_vpc_networks.py -s             # minutes; creates no ma
 pytest tests/test_instance_group_tenant_networks.py -s  # one nico-lab server
 pytest tests/test_cluster_tenant_networks.py -s        # standalone cluster, two nico-lab servers
 pytest tests/test_hcp_cluster_tenant_networks.py -s    # hosted cluster, one nico-lab server
+pytest tests/test_cluster_metallb_scale.py -s          # hosted cluster, then a worker added: two nico-lab servers
 pytest tests/test_vsna_nvlink.py -s                 # about 50 min; not in -m smoke
 
 # By marker
@@ -83,8 +84,8 @@ pytest -m crossorg -s                     # cross-org only
 
 `-s` shows print/log output; default per-test timeout is 1800s (`pytest.ini`),
 raised to 3600s by a `timeout` marker on the peering, verity EW and
-tenant-network instance-group tests, and to 5400s on the tenant-network
-cluster tests. It is
+tenant-network instance-group tests, to 5400s on the tenant-network
+cluster tests and to 7200s on the MetalLB scale test. It is
 wall-clock, so `E2E_DEMO_MODE` confirmation pauses count against it — add
 `--timeout=0` for a demo run.
 
@@ -183,6 +184,7 @@ Resource ids for clusters, instance groups, and security groups are
 | `test_instance_group_tenant_networks.py` | `smoke`, `bmaas`, `tenantvpc` | **KNF-690.** VPC → `l3vpn` network → subnet → project network attachment (the lab pool's NIC layout moved onto the tenant network) → instance group on `nico-hcp` whose pool links the attachment; asserts the group is `active`, echoes the link and owns no VPC, each instance runs with an address from the subnet, and subnet, network, attachment and VPC deletes are refused while in use (409 `CONFLICT_IN_USE`); teardown IG → attachment → subnet → network → VPC. Skips until the deployment serves project attachments |
 | `test_cluster_tenant_networks.py` | `tenantvpc` | **KNF-692; `MOCK_MODE` off; two nico-lab servers.** VPC → `node` network + subnet with the project attachment, and `vip` network + subnet without a gateway, which no attachment uses → standalone cluster on `nico-standalone` whose pools link the attachment and whose `vipSubnetRef` names the VIP subnet by its link. Asserts the create refusals (`vipSubnetRef` left out, without project attachments, unknown, or the node subnet), the create and GET's `vipSubnetRef` `{subnet}` and pool links; while it lives a PATCH of `vipSubnetRef` (409 `CONFLICT_IMMUTABLE`), a second cluster on the VIP subnet, an attachment on the VIP network and the deletes of both subnets, both networks, the attachment and the VPC (409 `CONFLICT_IN_USE`, each by its message); the ClusterDeployment's endpoint VIP is the subnet's first usable address and the bundles sit on the tenant network; `active` + ClusterDeployment Ready, no VPC or network of its own, the tenant VPC's effective security groups; deleting it removes its bundles and leaves the tenant objects. See [Tenant VPCs](#tenant-vpcs-networks-and-project-attachments) |
 | `test_hcp_cluster_tenant_networks.py` | `hcp`, `tenantvpc` | **KNF-692; `MOCK_MODE` off; one nico-lab server.** VPC → `l3vpn` network → subnet → project attachment → hosted cluster on `nico-hcp` whose pool links it. Asserts the link in the create and the GET, a bundle on the tenant network only, `active` + ClusterDeployment Ready, no VPC or network of its own, a Ready worker on an API outside the subnet, and a pod's logs and exec, which need the konnectivity port (8132) and fail on their own when it is closed; deleting it leaves the tenant objects. See [Tenant VPCs](#tenant-vpcs-networks-and-project-attachments) |
+| `test_cluster_metallb_scale.py` | `hcp`, `tenantvpc` | **`MOCK_MODE` off; two nico-lab servers. Expected to fail (strict xfail) until k0rdent-apis is fixed.** Hosted cluster on `nico-hcp-metallb` (metallb on) whose pool links a project attachment, so it has no LoadBalancer subnet: neither `metallb-static-<rid>` nor `metallb-bgppeers-<rid>` after the create, after a worker is added, or after the delete, and the tenant objects stay. Today the scale applies the second one. Skips when the worker could not have made it for any cluster (no MetalLB template name, FRR-K8s off, no BGP AS number, no gateway reported). See [Tenant VPCs](#tenant-vpcs-networks-and-project-attachments) |
 | `test_vsna_nvlink.py` | `nvlink` | A VM takes 2 of a host's 4 GPUs through a `VirtServerNicAttachment` and keeps them over a restart, another VM takes them over, then they go back to the host; checked in UFO, CAPN and the NICo REST API. See [below](#vms-gpus-over-nvlink) |
 
 **Every test that deletes a cluster or instance group also asserts its
@@ -429,6 +431,12 @@ LoadBalancer address, and no VIP subnet or BGP speaker: the API is on the Contro
 Platform. The workers leave the VPC for it, on 6443 and 8132. Where security
 groups are enforced, both ports have to be open in UFO's NICo backend config
 (`securityGroups.defaultRules`); a lab on the NICo mock enforces none.
+
+`test_cluster_metallb_scale.py` needs two available servers, and a workflow worker
+that would make MetalLB peers for a cluster that has MetalLB:
+`k0rdent_apis_metallb_catalog_service_template` in `ansible/k0rdent-apis.yml`
+gives it the template name it wants, a placeholder. An `xpassed` (reported as a
+failure, the marker is strict) means the scale is fixed: remove the marker.
 
 `test_cluster_tenant_networks.py` (KNF-692) puts a standalone cluster on the
 same kind of objects and names its control-plane VIP subnet. It additionally

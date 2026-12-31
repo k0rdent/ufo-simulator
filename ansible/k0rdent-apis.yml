@@ -50,6 +50,14 @@
     k0rdent_apis_nico_sync_path: "{{ k0rdent_apis_dir }}/nico-sync.sh"
     k0rdent_apis_platform_admin_dir: "{{ k8s_artifacts_dir }}/nico/child/platform_admin"
     k0rdent_apis_helm_repo_url: oci://registry.ci.mirantis.com/k0rdent-apis/charts
+    # The MetalLB catalog ServiceTemplate the workflow worker names in a cluster's
+    # MetalLB objects. This one does not exist: the lab installs no core-services
+    # catalog, and nothing looks the name up before the object is applied. Without
+    # a name the worker skips the BGP peers of every cluster, and the e2e test that
+    # a cluster without a LoadBalancer subnet gets none could not fail
+    # (test_cluster_metallb_scale skips). A cluster on a ClusterType with metallb
+    # still fails to create, on the install template the lab does not name.
+    k0rdent_apis_metallb_catalog_service_template: placeholder-metallb-catalog
     k0rdent_apis_cluster_chart: cluster-nico
     k0rdent_apis_cluster_chart_version: 0.0.0-main
 
