@@ -96,6 +96,15 @@ NVLINK_PREREQS: tuple[tuple[str, str], ...] = (
     ("global/cluster-type-nico-hcp-nvlink.yaml", "compute/cluster-types"),
 )
 
+# The hosted type with metallb enabled that test_cluster_metallb_scale deploys on
+# tenant networks. Out of GLOBAL_PREREQS: a cluster on its own networking fails to
+# create on a lab whose worker names no MetalLB ServiceTemplates. The HCPConfig is
+# the single-replica one above.
+METALLB_PREREQS: tuple[tuple[str, str], ...] = (
+    ("global/hcp-config-single-replica.yaml", "compute/hcp-configs"),
+    ("global/cluster-type-nico-hcp-metallb.yaml", "compute/cluster-types"),
+)
+
 
 def _auth_configured() -> bool:
     """True when API_BASE is set; JWT is minted in-process via helpers.auth."""
@@ -242,6 +251,12 @@ def ensure_nvlink_prereqs(session, api_base: str, region: str) -> None:
     Call ensure_global_prereqs first: the schema names its address pool.
     """
     _ensure_prereqs(session, api_base, region, NVLINK_PREREQS)
+
+
+def ensure_metallb_prereqs(session, api_base: str, region: str) -> None:
+    """Create the `nico-hcp-metallb` type. Call ensure_global_prereqs first: it
+    references the `nico` schema and attachment templates."""
+    _ensure_prereqs(session, api_base, region, METALLB_PREREQS)
 
 
 def fabric_backend() -> str:
